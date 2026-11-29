@@ -28,7 +28,8 @@ the same.
    date, title line. Set `tag=` as soon as the project is known, and
    still keep the project name in the query. Leave it unset for
    cross-cutting topics (ways of working, machine-wide pitfalls).
-   `tag=` is a hard filter: nothing outside the project appears. When
+   `tag=` matches the tag as a phrase anywhere in an entry's tags
+   (`ai` also hits `home-ai`); check the tag in each hit. When
    a better match lies outside, a last line says so ("Outside … fits
    better: #812 …") — follow it with `show("812")` or ask again
    without `tag=`.
@@ -105,6 +106,8 @@ numbers differ ("numbers 186 -> 242"). That is the moment to decide:
 
 A typo, a wrong tag or kind in one entry → `edit(12, tags="...")`. Empty
 fields keep their value; the old version stays readable as superseded.
+Id fields take ids only (`"12,34"`, `"#12"`, `"3-7"`); anything else, a
+date or free text, is refused.
 
 Nothing is ever deleted; retired entries stay findable with their reason.
 Retired one by mistake? `forget("12", undo=True)` brings it back.

@@ -60,9 +60,9 @@ HIER = Path(__file__).resolve().parent
 sys.path.insert(0, str(HIER))
 
 import faktencheck  # noqa: E402
-from memory_server import _gewichte, _staemme, _ueberschneidung  # noqa: E402
+import memory_server  # noqa: E402
+from memory_server import _db_pfad, _gewichte, _staemme, _ueberschneidung  # noqa: E402
 
-DB = HIER / "memory.db"
 GEBAUT = HIER / "pruefpaare_gebaut.json"
 SAAT = 20260914
 
@@ -121,6 +121,32 @@ def _aehnlich(conn, sa, sb):
     return max(_ueberschneidung(sa, sb, gew), _ueberschneidung(sb, sa, gew))
 
 
+def _vergleichbar(text: str) -> str:
+    """Fuer den Vergleich mit dem Fingerabdruck: Gross/klein, Leerraum und
+    Umlaute zaehlen nicht. Die Handliste ist in Umschrift geschrieben, der
+    Bestand nicht unbedingt."""
+    text = " ".join(text.lower().split())
+    for alt, neu in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        text = text.replace(alt, neu)
+    return text
+
+
+def _passt(e: dict, txt: dict) -> bool:
+    """Ob ein Handetikett zu DIESEM Bestand gehoert.
+
+    Die Ids stammen aus einem bestimmten Gedaechtnis. In jedem anderen mit
+    genug Eintraegen treffen sie fremde Texte, und das Soll eines fremden
+    Paars waere still falsches Gold (0.5.1 H47). Deshalb traegt jedes Paar
+    mindestens einen Fingerabdruck (`a_enthaelt`/`b_enthaelt`, ein Stueck des
+    Textes); ein Paar ohne gilt als nicht zuzuordnen statt als passend.
+    """
+    abdruecke = [(e[f"{s}_id"], e.get(f"{s}_enthaelt")) for s in ("a", "b")]
+    if not any(stueck for _, stueck in abdruecke):
+        return False
+    return all(_vergleichbar(stueck) in _vergleichbar(txt[i])
+               for i, stueck in abdruecke if stueck)
+
+
 def _von_hand_benannt() -> set:
     """Ids-Paare, die in `pruefpaare_gebaut.json` schon ein Handetikett haben.
 
@@ -167,7 +193,10 @@ def satz(conn, leicht=12, schwer=12, schwelle=0.30):
     # Schwere harmlose Paare: hohe Wortueberschneidung, aber keine Ersetzung.
     # Rueckwaertsindex nur ueber seltene Staemme, wie in `verdichten` - haeufige
     # verbinden alles mit allem.
-    selten = max(2, len(txt) // 20)
+    # Derselbe feste Deckel wie dort, zur Laufzeit gelesen. Bis 0.5.1 stand
+    # hier noch n/20: andere schwere Paare als verdichten und ein Trockenlauf,
+    # der mit dem Bestand quadratisch wuchs (0.5.1 H48).
+    selten = memory_server.DECKEL_SELTEN
     vorkommen = {}
     for rid, st in staemme.items():
         for s in st:
@@ -211,6 +240,10 @@ def satz(conn, leicht=12, schwer=12, schwelle=0.30):
     wuerfel = random.Random(SAAT)
     ids = sorted(txt)
     gezogen, versuche = set(), 0
+    if len(ids) < 2 and leicht:
+        print("Bestand mit weniger als zwei Eintraegen - keine leichten Paare.",
+              file=sys.stderr)
+        leicht = 0
     while len(gezogen) < leicht and versuche < leicht * 50:
         versuche += 1
         a, b = wuerfel.sample(ids, 2)
@@ -234,6 +267,10 @@ def satz(conn, leicht=12, schwer=12, schwelle=0.30):
                 if a_id not in txt or b_id not in txt:
                     print(f"Uebersprungen: #{a_id}/#{b_id} steht nicht im Bestand",
                           file=sys.stderr)
+                    continue
+                if not _passt(e, txt):
+                    print(f"Uebersprungen: #{a_id}/#{b_id} traegt hier einen anderen Text "
+                          "als in der Handliste - fremder Bestand?", file=sys.stderr)
                     continue
                 paare.append(Paar(txt[a_id], txt[b_id], e["soll"], "handfund", a_id, b_id))
             else:
@@ -267,7 +304,11 @@ def messen(paare, zeichen=None):
         faktencheck.MAXZ = alt
 
 
-def bericht(paare, urteile, bestand: int) -> str:
+def bericht(paare, urteile, bestand: int, zeichen=None) -> str:
+    """`zeichen` ist die Notizlaenge, mit der gemessen wurde. Nicht hinterher
+    aus faktencheck.MAXZ lesen: messen() hat es da schon zurueckgesetzt, und
+    ein Lauf mit 60 Zeichen stand als einer mit 200 im Protokoll (0.5.1 H46)."""
+    zeichen = zeichen or faktencheck.MAXZ
     mit_soll = [(p, u) for p, u in zip(paare, urteile) if p.soll]
     harmlos = [(p, u) for p, u in zip(paare, urteile) if p.harmlos]
     echte = [(p, u) for p, u in zip(paare, urteile) if p.soll == "WIDERSPRUCH"]
@@ -282,7 +323,7 @@ def bericht(paare, urteile, bestand: int) -> str:
         f"Bestand {bestand} Eintraege, {len(paare)} Pruefpaare "
         f"({len(mit_soll)} mit exaktem Soll, {len(harmlos)} harmlos, "
         f"{len(echte)} echte Widersprueche)",
-        f"Notizlaenge {faktencheck.MAXZ} Zeichen, Modell {faktencheck.MODELL}",
+        f"Notizlaenge {zeichen} Zeichen, Modell {faktencheck.MODELL}",
         "",
         f"Richtig:              {richtig}/{len(mit_soll)}"
         f"  ({richtig / max(1, len(mit_soll)):.0%}, 95 %: {lo:.0%}-{hi:.0%})",
@@ -343,7 +384,8 @@ def vergleich(paare, a_urteile, b_urteile) -> str:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--db", default=str(DB))
+    # Dieselbe Vorgabe wie der Server: MEMORY_DB, sonst neben dem Skript.
+    ap.add_argument("--db", default=str(_db_pfad(HIER)))
     ap.add_argument("--trocken", action="store_true",
                     help="nur den Pruefsatz zeigen, das Board nicht fragen")
     ap.add_argument("--zeichen", type=int, default=None,
@@ -354,9 +396,20 @@ def main():
                     help="zweite Anweisung aus DATEI, gepaart gegen die eingebaute")
     args = ap.parse_args()
 
-    conn = sqlite3.connect(args.db)
+    # Nur lesend: ein Tippfehler in --db legte sonst eine leere Datei an und
+    # endete in einem rohen "no such table" (0.5.1 H49).
     try:
-        bestand = conn.execute("SELECT count(*) FROM eintrag").fetchone()[0]
+        conn = sqlite3.connect(memory_server._uri_lesend(args.db), uri=True)
+    except sqlite3.OperationalError as fehler:
+        print(f"Datenbank {args.db} nicht zu oeffnen: {fehler}", file=sys.stderr)
+        return 1
+    try:
+        try:
+            bestand = conn.execute("SELECT count(*) FROM eintrag").fetchone()[0]
+        except sqlite3.DatabaseError as fehler:
+            print(f"{args.db} ist kein Gedaechtnis mit Tabelle eintrag ({fehler}).",
+                  file=sys.stderr)
+            return 1
         paare = satz(conn, leicht=args.leicht, schwer=args.schwer)
     finally:
         conn.close()
@@ -383,7 +436,7 @@ def main():
         return 1
 
     urteile = messen(paare, args.zeichen)
-    print(bericht(paare, urteile, bestand))
+    print(bericht(paare, urteile, bestand, args.zeichen))
     if args.vergleich:
         anweisung_b = Path(args.vergleich).read_text(encoding="utf-8").strip()
         alt = faktencheck.ANWEISUNG
@@ -393,7 +446,7 @@ def main():
         finally:
             faktencheck.ANWEISUNG = alt
         print("\n" + "=" * 60 + "\nVariante B:\n")
-        print(bericht(paare, urteile_b, bestand))
+        print(bericht(paare, urteile_b, bestand, args.zeichen))
         print(vergleich(paare, urteile, urteile_b))
     return 0
 

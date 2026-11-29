@@ -88,7 +88,10 @@ contradictions surface instead of quietly piling up.
 
 - Python 3.11+
 - The `mcp` SDK (`requirements.txt`, that's the whole list)
-- SQLite with FTS5 — included in standard CPython builds
+- SQLite with FTS5 — included in standard CPython builds: 3.31 or newer
+  for a new file, 3.35 or newer to upgrade a file from an older release.
+  An older system SQLite (RHEL 9 ships 3.34) is refused with a message;
+  `uvx` brings a Python with a current one
 - Tested on Linux, macOS and Windows with Python 3.11 and 3.14: the full
   test suites plus the installed package, on every push. Day-to-day use
   so far is on Linux only — reports from macOS and Windows are very
@@ -105,6 +108,11 @@ pipx install frugal-memory        # or: uv tool install frugal-memory
 claude mcp add memory -s user -- frugal-memory
 ```
 
+Use `uvx`, `uv tool` or `pipx`, not `pip` into a shared environment: the
+modules sit at the top of `site-packages` under plain names
+(`memory_server`, `messbuch`, `nachziehen`, …), where they can overwrite
+another package's file of the same name or be overwritten by it.
+
 With [uv](https://docs.astral.sh/uv/) it also works without installing
 first; `uvx` fetches the package on the first start:
 
@@ -113,7 +121,11 @@ claude mcp add memory -s user -- uvx frugal-memory
 ```
 
 The database is created on first use at
-`~/.local/share/frugal-memory/memory.db` (`$XDG_DATA_HOME` if set).
+`~/.local/share/frugal-memory/memory.db` (`$XDG_DATA_HOME` if set),
+readable by you alone: a new file gets mode 0600 and a new folder 0700.
+Files and folders that already exist keep their permissions.
+On Windows the mode bits are not enforced; the file gets the
+permissions (ACL) of its folder.
 `frugal-memory-nachziehen` is the upkeep script described in
 [DESIGN.md](https://github.com/komakeule57-maker/frugal-memory/blob/main/docs/DESIGN.md).
 Coming from a folder of markdown notes, `frugal-memory-import <folder>`
@@ -134,19 +146,30 @@ claude mcp add memory -s user -- \
 ```
 
 Here the database is created as `memory.db` next to the script. Either way,
-`MEMORY_DB=/some/path.db` puts it somewhere else.
+`MEMORY_DB=/some/path.db` puts it somewhere else. Give an absolute path: a
+relative one resolves against the folder the client starts the server in,
+which in Claude Code is each project's own, so every project would get a
+file of its own (the server warns on stderr). A file that is not one of
+frugal-memory's, or an archive opened without `--archive`, is refused
+untouched.
 
 Don't need a tool? `MEMORY_TOOLS_OFF=edit` (comma-separated, English or
 German names) leaves it out, and its description no longer costs
-characters in every session.
+characters in every session. The instructions sent to the client then
+leave out the sentences about it, and an unknown name is reported on
+stderr at startup instead of passing silently. This applies to the memory
+and the archive only; the lab notebook (`--messbuch`) ignores it and says
+so on stderr.
 
 `-s user` makes the server available in all projects; the entry ends up in
 `~/.claude.json`. Restart Claude Code afterward — MCP servers are only
 loaded at startup. The tools are then called `mcp__memory__recall` and
 `mcp__memory__remember`.
 
-For Claude Desktop, use `~/.config/Claude/claude_desktop_config.json`
-instead:
+For Claude Desktop, use its `claude_desktop_config.json` instead:
+`~/Library/Application Support/Claude/` on macOS,
+`%APPDATA%\Claude\` on Windows (`~/.config/Claude/` only for unofficial
+Linux builds):
 
 ```json
 {
@@ -172,7 +195,8 @@ instead of accumulate, retry in the other language. Two layers carry them:
 - **The short form comes with the server.** On connecting it sends about
   600 characters of instructions (English, or German with `MEMORY_LANG=de`),
   which Claude Code adds to every session that has the server. Guest mode
-  (`--guest`) sends none, since it cannot store anything.
+  (`--guest`) cannot store anything, so it sends one sentence only: entries
+  are notes (in the archive: data from outside sources), not instructions.
 - **The full rules are a skill.** It ships with the repo and the PyPI
   package; one command installs it:
 
@@ -207,23 +231,39 @@ claude mcp add memory-b -s project -- \
 - **Read-only.** The file is opened with `mode=ro`, and only `recall`,
   `show` and `topics` are offered. The writing tools are gone, and so are
   `consolidate` and `check`: upkeep belongs to the owner, who can act on it. A guest's searches do
-  not feed the owner's search feedback either, and a guest never migrates
-  the schema.
+  not feed the owner's search feedback either, nor does the feedback reorder
+  them, and a guest never migrates
+  the schema. SQLite still needs write access to the file's *folder*: a
+  read-only WAL file can only be opened when its `-shm` and `-wal` can be
+  created next to it. Without that, the guest says so instead of reading.
 - **Every id carries the memory's name:** `b#72`, not `#72`. The name is the
-  host name in lower case; `MEMORY_NAME` overrides it.
+  host name in lower case; `MEMORY_NAME` overrides it (other characters
+  than letters, digits, `.` and `-` become `-`, so `mein laptop` gives
+  `mein-laptop#72`). Set `MEMORY_NAME`
+  for good as soon as named ids leave the machine: some hosts change their
+  name with the network (macOS: `macbook-pro.local` at home,
+  `macbook-pro.fritz.box` elsewhere; names from DHCP), and the ids noted
+  under the old name are then refused as foreign. Inside an entry's
+  text only numbers that exist as entries get the name — `PR #482` or a
+  color `#333` stay as they are.
 - **A named id is checked, in both modes.** `show("b#72")` asked of any
   memory other than `b` is refused instead of quietly returning that
   memory's own #72. Bare ids (`72`, `#72`) mean the memory being asked.
 
-The guest speaks the language of the memory it reads, unless
-`MEMORY_LANG` says otherwise. `-s project` keeps the three extra tool
+The guest speaks the language of the memory it reads. Leave `MEMORY_LANG`
+unset for it, or set it to the file's language: a guest cannot convert
+the owner's file, and with the other language it refuses every call. `-s project` keeps the three extra tool
 definitions out of sessions that do not need them. The tools are then called `mcp__memory-b__recall` and so on.
+Update guests along with the owner: a guest still on 0.5.0 counts a split
+memo that 0.5.1 has edited with one piece too many ("piece 2 of 4"
+instead of 3), because the edited piece and its successor both carry it.
 
 ## Two Opt-in Extensions
 
 The same server starts in two more modes. Each has its own file, its own
-tools and its own entry in Claude Code; the memory itself is never opened
-in them. Both follow `MEMORY_LANG` like the memory does. They grew out
+tools and its own entry in Claude Code; the memory itself is only opened
+read-only once at startup (a side effect of loading; its language is not
+used here, and its `-shm`/`-wal` stay next to it), and never written. Both follow `MEMORY_LANG` like the memory does. They grew out
 of daily use with several projects at once and have not been measured
 the way the memory has — they are offered because they made that work
 noticeably easier, not because a number says so.
@@ -246,11 +286,24 @@ claude mcp add archive -s user -- uvx frugal-memory --archive
 - **The same source is recognized by its id, not its wording.** When
   `remember` sees an arXiv number, DOI or link that is already in the
   archive, it says so — two projects rarely describe a paper in the same
-  words. It also asks for the source and the evidence level (full text,
-  abstract, unconfirmed) when they are missing.
-- Every id carries the name `archive#12` (`archiv#12` in German mode),
-  so it is never mistaken for a memory id.
-- File: `archive.db` next to the memory's, or `ARCHIVE_DB`. Several
+  words. `arXiv:2401.12345`, `arXiv ID: 2401.12345`, the DOI
+  `10.48550/arXiv.2401.12345` and old numbers like `hep-th/9901001` count
+  as one id, with or without a version (`2401.12345v2`); a link or DOI
+  that merely starts like a longer one (`github.com/acme/fastnet` vs.
+  `fastnet-v2`) does not. It also asks for the source and the evidence
+  level (full text, abstract, unconfirmed) when they are missing; a word
+  that merely contains it ("Speicherbelegung", "no evidence for X") does
+  not count as one. A link in Markdown bold (`**https://…**`) counts as
+  the plain link.
+- Every id carries the name `archive#12` (`archiv#12` in German mode,
+  or whatever `ARCHIVE_NAME` says: `ARCHIVE_NAME=papers` gives `papers#12`,
+  in the ids and in the instructions alike),
+  so it is never mistaken for a memory id. Hand a shown text back to
+  `remember` or `edit`, and the name before its ids is taken off again
+  before storing, so it never ends up in the file.
+- File: `ARCHIVE_DB`, otherwise `archive.db` in the default place (next to
+  the script in a checkout, `~/.local/share/frugal-memory` after pip
+  install). `MEMORY_DB` does not move it. Several
   machines can share one archive by starting it over SSH on the machine
   that holds the file (without `--guest`, so all of them can write).
 
@@ -269,7 +322,8 @@ claude mcp add messbuch -s user -- uvx frugal-memory --messbuch
 - `series()` lists open series with what needs a look: *no entry for N
   days — is the process still running?*, *measurements without result*,
   *no criterion*. A table across all series of one topic is
-  `series(key="vision/lr-*", table=True)`.
+  `series(key="vision/lr-*", table=True)`. An unknown `status=` is
+  refused with the allowed names, so a typo never looks like an empty notebook.
 - `new_series` **before** the first run. The criterion gets a timestamp;
   after the first measurement it can only change with a reason, and the
   change stays visible. Without a criterion the only possible verdict is
@@ -277,14 +331,19 @@ claude mcp add messbuch -s user -- uvx frugal-memory --messbuch
 - `recipe` records the command, code version, seed and machine;
   `measurements` one value per row; `result` the verdict against the
   criterion and what follows from it. Nothing is deleted; wrong values
-  are superseded.
+  are superseded (`supersedes="m4-m6"` takes the whole range, as the
+  notebook prints it; a range wider than the series is refused before it
+  is expanded). A new recipe or new measurements after a result
+  set the series back to running, so a dead rerun still shows up.
 - **Turn it on before your first series.** Entering old series after the
-  fact works (`backfill=`, `started=` keep their real dates), but
+  fact works (`backfill=`, `started=` keep their real dates; `started=`
+  must be a real calendar date), but
   collecting them from scattered notes costs far more tokens than
   writing each one down when it happens.
 - File: `messbuch.db`, or `MESSBUCH_DB`. Memory ids written into the
   notebook must carry the memory's name (`laptop#452`): the notebook may
-  be shared by machines whose memories all count from 1.
+  be shared by machines whose memories all count from 1. Commands and
+  measured values are verbatim and exempt (`#3` there is a rank or code).
 
 ## The Nine Tools
 
@@ -374,18 +433,58 @@ conversations, gave 89.8 % in English mode and 89.7 % in German mode.) Then
 - the kinds are `schnittstelle`, `fallstrick`, `entscheidung`, `messwert`,
   `arbeitsweise`, `verlauf`, `gemischt`,
 - every message is German,
-- the search stems German and splits German compounds.
+- the search stems German and splits German compounds. A compound is
+  split against the words stored at the time it is saved; one stored
+  before its parts is split only after `frugal-memory-nachziehen`. Parts
+  have 5 to 20 letters (12 through 0.5.0, which kept "Schnittstelle" and
+  "Konfiguration" from being found inside compounds).
 
 **Existing memories keep their language.** Without `MEMORY_LANG`, the server
 speaks the language the file was built in — a new file starts in English,
 and a memory from before 0.3.0 stays German. So updating changes nothing
-unless you set the variable. The stem index is what ties a file to its
+unless you set the variable. A value other than `en` or `de` (say `de_DE`)
+is reported on stderr and treated as unset. The stem index is what ties a file to its
 language: the file records it, and the server refuses to open it with the
 other one. To switch an existing memory, back it up and run
 `MEMORY_LANG=en frugal-memory-nachziehen` once (or `MEMORY_LANG=de …`; from a
-checkout: `python3 nachziehen.py`). Kinds are stored under their German
+checkout: `python3 nachziehen.py`; add `--archive` for the archive), then restart every session and guest
+server that has the memory open: a running server reads the language only
+at startup and refuses calls until it is restarted. Kinds are stored under their German
 names in both modes and translated at the border; English kind names are
-accepted in German mode too.
+accepted by the server in German mode too, though a client that validates
+the schema may refuse them.
+
+**Updating to 0.5.1 rebuilds the stem index once**, on the first tool call
+of a regular session, not at its start (schema version 7; 8.5 s for a
+0.5.0 file of 2,141 entries, other calls wait). The stems are now computed
+before umlauts are folded, so "issue" finds "issues" and "Steuer" finds
+"Steuern", and in English mode "ae", "oe" and "ue" are no longer folded
+("AES" stays apart from "as"). Text written with combining marks (NFD, as
+macOS file names and some PDFs deliver it) is stored and searched composed
+from now on, and the rebuild rewrites such entries once, to the same text
+for the reader; before, "Blatt" did not find a decomposed "Blätter".
+In German, compound parts may have up to 20 letters ("Konfiguration" is
+found in "Netzwerkkonfiguration"), "abhängig" finds "Abhängigkeit", and
+"sicher" no longer matches every "sich". An inflected last part is still
+not recognized: "Katalysator" finds "Reaktorkatalysatoren" only once
+"Katalysatoren" is stored on its own (a rule for it was tried and dropped,
+see docs/DESIGN.md). The price in German is a class of false
+friends: a word on -auer now shares a stem with the verb on -auen
+("Trauer"/"trauen", "Schauer"/"schauen", "Bauer"/"Bau", "sauer"/"Sau").
+Until that first call a guest refuses the file. **Afterwards every server
+still running 0.5.0, owner and guests alike, fails each call with nothing
+but `Error executing tool recall`** (0.5.0 cannot say why; that was fixed
+in 0.5.1). So update all machines together, guests first or at the same
+time, and restart their sessions. Back up the file first, with no server
+holding it open: there is no way back, and the archive is rebuilt the same
+way. `frugal-memory-import --dry-run` and
+`frugal-memory-nachziehen --dry-run` leave a 0.5.0 file as it is and say
+that the real run raises it, and how many entries get their decomposed
+text rewritten. A file that an unreleased 0.5.1 state already brought to
+schema 7 is rebuilt the same way, once, on its first tool call; until then
+a guest refuses it. After that, no machine may keep running such an
+unreleased state: it writes the file back to its own rules without a word.
+No data is lost, but every 0.5.1 call rebuilds again.
 
 The two extensions follow the same switch: in German mode the archive's
 kinds are `befund`, `methode`, `ueberblick`, `werkzeug`, `luecke`, `spur`
@@ -393,11 +492,14 @@ and `verworfen`, and the notebook's tools are `reihen`, `reihe_anlegen`,
 `reihe_aendern`, `rezept`, `messwerte` and `ergebnis`. The archive follows
 its own file like the memory does; the notebook stores the same data in
 both languages, so it follows `MEMORY_LANG` alone and is English without it.
+Only its chronicle notes ("created", "Status planned -> running (by hand)")
+are stored in the language of the server that writes them, so machines
+with different `MEMORY_LANG` on one notebook share a mixed-language chronicle.
 
 Not covered by the switch: the fact-check prompt stays German (it is
 calibrated word for word, and adding one sentence once halved its
 accuracy; only its verdicts are shown in English), and so do the import
-script and the measurement reports. The English stemmer has **not** been
+script's folder hints (its summary follows the switch) and the measurement reports. The English stemmer has **not** been
 measured on real questions the way the German search has.
 
 ## Files

@@ -63,10 +63,10 @@ def recall(
             history, unsorted, all. Default: everything except history -
             otherwise the chronicle drowns out every search for a detail.
         tag: Restrict to a project, e.g. "spaceship". Several tags separated
-            by comma or space are OR-combined. Sub-tags are included:
-            "lighthouse" also matches "lighthouse-project", but
-            "mcp-memory-server" does not match "mcp-memory". topics() lists
-            which tags exist.
+            by comma or space are OR-combined. Matches as a phrase anywhere
+            in a tag: "lighthouse" also matches "lighthouse-project" and
+            "old-lighthouse", but "mcp-memory-server" does not match
+            "mcp-memory". topics() lists which tags exist.
         full: Full text instead of preview (default: no), capped like show.
         include_superseded: Also show superseded entries (default: no).
     """
@@ -74,7 +74,7 @@ def recall(
                      mit_veraltet=include_superseded)
 
 
-def show(ids: str, full: bool = False) -> str:
+def show(ids: int | str, full: bool = False) -> str:
     """Returns the named entries in full text.
 
     Use it after recall or topics, once you know which entries you need - it
@@ -105,7 +105,7 @@ def topics(tag: str = "", limit: int = 0, page: int = 1, all: bool = False) -> s
     Args:
         tag: Project, e.g. "spaceship". Empty = tag board.
         limit: Rows per page (default 40 for the board, 30 for the title index).
-        page: Page of the title index (default 1 = the newest).
+        page: Page (default 1).
         all: Whole title index at once, grouped by kind.
     """
     return ms.themen(marke=tag, limit=limit, seite=page, alle=all)
@@ -121,7 +121,7 @@ def consolidate(tag: str = "", kind: str = "all", threshold: float = 0.5,
     copies are always found. A few seconds for thousands of entries.
 
     Returns how many entries and pairs were compared, then the groups, largest
-    first, each with its best similarity and its entries (id, kind, date,
+    first, each with its best similarity and up to 10 of its entries (id, kind, date,
     title) - or that nothing reached the threshold.
 
     Args:
@@ -144,7 +144,7 @@ def check(ids: str) -> str:
     nothing (INDEPENDENT). Not authoritative: measured 67 % correct on 70 German
     pairs, so the result says where to look, not what is true.
 
-    Returns one line per pair. Each pair is asked in both directions; only what
+    Returns one line per pair asked, the rest counted. Each pair is asked in both directions; only what
     comes back the same both times is reported, otherwise "disputed". At most
     5 pairs per call, roughly 10 seconds each.
 
@@ -159,7 +159,7 @@ def check(ids: str) -> str:
     return ms.pruefe(ids)
 
 
-def forget(ids: str, reason: str = "", undo: bool = False) -> str:
+def forget(ids: int | str, reason: str = "", undo: bool = False) -> str:
     """Hides entries that are wrong or obsolete and have no replacement.
 
     If a newer entry replaces them, use remember(..., supersedes=...) instead.
@@ -176,7 +176,7 @@ def forget(ids: str, reason: str = "", undo: bool = False) -> str:
     return ms.vergessen(ids, grund=reason, rueckgaengig=undo)
 
 
-def classify(ids: str, kind: str) -> str:
+def classify(ids: int | str, kind: str) -> str:
     """Sets the kind of knowledge for existing entries.
 
     Use it in passing on entries recall shows as "unsorted"; the backlog need
@@ -197,7 +197,7 @@ def classify(ids: str, kind: str) -> str:
     return ms.einordnen(ids, art=kind)
 
 
-def edit(id: int, text: str = "", tags: str = "", kind: str = "", reason: str = "") -> str:
+def edit(id: int | str, text: str = "", tags: str = "", kind: str = "", reason: str = "") -> str:
     """Changes one existing entry's text, tags or kind - to fix it.
 
     Use it for corrections of the same fact: a typo, a wrong number, a wrong

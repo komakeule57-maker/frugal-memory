@@ -18,7 +18,35 @@ from before 0.3.0) the same tools and parameters are called:
 | `remember(…, kind, supersedes)`, `recall(…, kind, tag, full, include_superseded)` | `remember(…, art, ersetzt)`, `recall(…, art, marke, voll, mit_veraltet)` |
 | kinds `interface`, `pitfall`, `decision`, `measurement`, `workflow`, `history`, `unsorted`, `all` | `schnittstelle`, `fallstrick`, `entscheidung`, `messwert`, `arbeitsweise`, `verlauf`, `gemischt`, `alle` |
 
+The schema of `remember`, `edit` and `classify` lists the kinds of the
+server's language as an `enum`, with `""` (the default: unsorted, or keep
+as it is) for `remember` and `edit`. Kind names of the other language are
+still accepted by the server, but a client that validates against the
+schema will refuse them.
+
+A tool switched off with `MEMORY_TOOLS_OFF` also drops out of the
+instructions; with `show` off, the output of `recall` and `topics` no
+longer points to it (their tool descriptions still mention it).
+
 The example outputs come from the author's own memory, which is German.
+
+When the server refuses the file itself (built in the other language,
+switched since the server started, a schema version it does not know, a
+guest without write access to the folder, a file that is missing or
+cannot be created), every tool returns an error
+whose text names the reason and the way out. Up to 0.5.0 the client saw
+only `Error executing tool recall`. A tag containing a NUL character is
+refused with a message too, and nothing is stored.
+
+## Ids
+
+Every tool that takes ids reads `12`, `#12` and `name#12` (the memory's
+own name; another name is refused), separated by commas, spaces or
+semicolons, and ranges `3-7` (also `3..7`, `3 to 7`, at most 100 ids).
+Anything else is refused with a message and nothing is done: a date
+(`2026-11-28`), `-1`, `v2`, `mein-laptop #2` with a space, free text. Up to
+0.5.0 every run of digits counted, so a date in `forget` retired 19
+entries. `edit` takes exactly one id, as a number or in the same forms.
 
 ## Across `recall` and `show`: the feedback loop
 
@@ -38,12 +66,23 @@ built (`messung/RUECKKOPPLUNG.md`):
   visibly failed. That is where the gain comes from — such pairs work
   *against* the decay that comes with a growing dataset, because they grow
   with it.
-- **A pair needs a shared content word.** If the fetched entry contains no
-  word of at least four letters from the question, it was a change of
-  subject, not an answer, and nothing is stored. Without this guard the loop
-  collects exactly the poison it cannot tolerate.
+- **A pair needs a shared content word.** If the fetched entry's text and
+  tags do not contain any content word of the question (four letters or
+  more, filler words like "with" aside), it was a change of subject, not
+  an answer, and nothing is stored. "Contain" means the string, not the
+  word: "server" pairs with an entry on "Hafenserver", which is what
+  catches German compounds, and the known price is that "rate" also pairs
+  with "separate". Without this guard the loop collects exactly the poison
+  it cannot tolerate.
 - **Boosted hits pass the same filters as any other.** A superseded entry,
   or one excluded by `kind=` or `tag=`, stays out.
+- **They never take every slot.** Pairs don't age, so once as many were
+  stored as there are slots, a newer entry that matches the question word
+  for word never showed up again. Since 0.5.1 one slot stays with the best
+  hit of the search itself (except at `limit=1`).
+
+A guest (`--guest`) neither collects nor fires: its ranking does not depend
+on what the owner fetched in earlier sessions.
 
 `RUECKKOPPLUNG = False` in `memory_server.py` is the kill switch; it stops
 both firing and collecting. Measured tolerance: the loop survives about 10 %
@@ -56,13 +95,21 @@ the id was not answering a question.
 
 ## `remember(text, tags="", kind="", supersedes="")`
 
-Creates an entry with the current timestamp and returns its **id**.
+Creates an entry with the current timestamp (UTC, shown without a zone;
+the lab notebook uses local time) and returns its **id**.
 `tags` are free-form keywords and get searched too — convention: the
 project. `kind` is the kind of knowledge (see [DESIGN.md](DESIGN.md#two-axes-tag-and-kind)). `supersedes="12,34"`
 supersedes the named entries.
 
+Text, tags and every other string a tool receives are stored and searched
+in one Unicode spelling: characters written with combining marks (NFD, as
+macOS file names deliver them) are composed first. The text reads the
+same; a decomposed and a composed "Blätter" are one word in every search
+stage (since 0.5.1, see [DESIGN.md](DESIGN.md#database)).
+
 Without `kind`, the entry lands as `unsorted` and the return value
-flags it. It also flags the **scope**: over 900 characters, or a date as
+flags it. `kind="all"` is a search filter, not a kind: `remember` and
+`edit` refuse it, and their error lists only the six real kinds. It also flags the **scope**: over 900 characters, or a date as
 the very first thing in the text (optional `**` asterisks before it) at
 more than 400 characters. Both are signs that chronicle and knowledge are
 stuck together in one paragraph. The date check is deliberately anchored
@@ -138,16 +185,31 @@ write a new entry from a group and supersede the old ones via
 duplicates sit, because the same piece of work gets described multiple
 times.
 
+`threshold` is a share from 0 to 1, not a percentage. Since 0.5.1 a value
+outside that range is an error; before, `threshold=80` answered "nothing
+above 8000% similarity", as if there were no duplicates.
+
 Pairwise comparisons would be quadratic (400,000 pairs at 900 entries).
 So only pairs sharing a **rare** word stem are compared — a stem that
-occurs in more than 5 % of entries, or in more than 25, connects
-everything to everything and is skipped. Without the fixed 25 the number
+occurs in more than 25 entries connects everything to everything and is
+skipped. Two kinds of entries are compared regardless: those with the same
+stems, and since 0.5.1 those with the same stems apart from the ones only
+they carry — the usual shape of a state written forward ("0.2 … 186
+checks", "0.3 … 242 checks"). Up to 0.5.0 a stem also counted as common
+once it was in more than 5 % of entries, at least 2: below 60 entries
+any group of three such states went unnoticed, and above 25 states even in
+a large memory. Without the fixed 25 the number
 of pairs still grew roughly quadratically: at 1,593 entries 509,500 pairs
 and 61 s on a two-core laptop, with it 147,941 pairs and 19 s, finding the
 same pairs. Most of the rest went into summing the weights of both entries
 for every pair; computed once per entry instead, it is 5 s, with output
 identical to the character (measured in `messung/verdichten_deckel_2026-10-27/`
-and `messung/verdichten_vereinigung_2026-10-27/`).
+and `messung/verdichten_vereinigung_2026-10-27/`, before the 0.5.1 rule
+above; that one adds at most one candidate per entry).
+
+Each group lists its first 10 entries and counts the rest: a loop that
+stored the same fact 300 times made one group of 300 lines, 37,000
+characters, until 0.5.0.
 
 
 ## `forget(ids, reason="", undo=False)`
@@ -158,7 +220,9 @@ disappear from the default view and remain findable with
 
 `undo=True` takes it back: the entries return to the default view
 with their old id and date. This works for superseded entries too; the
-answer then says that both the old and the new entry count again. The
+answer then says that both the old and the new entry count again — or,
+if the successor is itself superseded or forgotten (the undo path of an
+`edit`), says that instead. Unknown ids are named, as without `undo`. The
 notes of the undone retirement are not deleted either, they move to the
 table `veraltet_aufgehoben`.
 
@@ -172,11 +236,15 @@ gets a new id and the old one is marked as superseded by it, with the note
 `edited: <reason>`. `show` on the old id still returns the old wording, so
 it stays traceable what was valid when — the same principle as
 `remember(..., supersedes=)`, just without copying tags and kind by hand.
-The new entry carries today's date.
+The new entry carries today's date (UTC). What hangs on the old id moves along:
+the learned query pairs of the feedback loop (copied, so an undo keeps them)
+and the place in a split memo.
 
 It refuses instead of forking: an entry that is already superseded by
 another is not edited (the answer names the successor to edit instead), and
 a forgotten one has to be brought back with `forget(..., undo=True)` first.
+The check and the write share one write lock, so two parallel edits of the
+same entry give one successor and one refusal.
 An edit that changes nothing is reported and stores nothing.
 
 `edit` is for correcting the same fact (a typo, a wrong number, a wrong
@@ -198,7 +266,8 @@ right away if the question is narrow enough.
 
 The title is **not** the first line of text: entries are hard-wrapped at
 ~75 characters, so a line ends mid-sentence. A bold heading at the start
-takes priority; otherwise the cut happens at a word boundary.
+takes priority, with "…" when more text follows it; otherwise the cut
+happens at a word boundary.
 
 If the title line starts mid-sentence **or with a role instead of a
 subject** (`**Werkzeuge:**`/tools, `**How to apply:**`, `Enthaelt:
@@ -206,16 +275,21 @@ subject** (`**Werkzeuge:**`/tools, `**How to apply:**`, `Enthaelt:
 `[Stueck 1 von 4, zerschnittenes Memo #872-#875]` ("piece 1 of 4, a memo
 cut apart"). From piece 2 onward it names the head's subject too, since
 that's not in the piece itself: `[Stueck 2 von 4 von "<subject>",
-zerschnittenes Memo #872-#875]`. In that case the entry is a
+zerschnittenes Memo #872-#875]`. Once a piece has been edited, its
+successor carries a new id far away; the note then lists the live pieces
+instead of a span (`#872, #990, #874, #875`), and the subject is taken
+from the live head. In that case the entry is a
 fragment from the file import, the context does **not** live in it, and
 the whole chain needs reading (`show("872,873,874,875")`). Why these
 exist: [What the Import Broke](IMPORT.md#what-the-import-broke).
 
 **A chain takes one of the eight slots, not several.** If more than one
 piece of the same memo matches, only the best-ranked one is listed; the
-others are not missing but folded in, and the span in the note is the
+others are not missing but folded in, and the span (or list) in the note is the
 complete information. The freed slots are refilled from the next hits
-down, so the list stays at `limit` instead of getting shorter. Before
+down, so the list stays at `limit` instead of getting shorter. Pieces
+are folded **before** exact hits are capped at `limit`, so a freed slot
+goes to the next exact hit, not to a stem match. Before
 this, 8.5 % of real questions had slots taken by sibling pieces, in one
 case four of eight ([MEASUREMENTS.md](MEASUREMENTS.md#one-slot-per-chain)).
 
@@ -225,10 +299,20 @@ case four of eight ([MEASUREMENTS.md](MEASUREMENTS.md#one-slot-per-chain)).
 `tag="raumschiff-project"` restricts to one project — the usual case,
 because a session almost always belongs to one project. Multiple tags are
 OR-combined. **Sub-tags are included:** the tag is searched as a phrase
-and the tokenizer splits on hyphens, so `tag="leuchtturm"` also matches
-`leuchtturm-project`; conversely `tag="mcp-memory-server"` does not
-match `mcp-memory`, because the phrase needs all three tokens in
-sequence. `topics()` lists which tags exist.
+and the tokenizer splits on hyphens and underscores, so `tag="leuchtturm"`
+also matches `leuchtturm-project`; conversely `tag="mcp-memory-server"`
+does not match `mcp-memory`, because the phrase needs all three tokens in
+sequence. **It is not a prefix match:** the phrase matches anywhere in the
+tag, so `tag="ai"` also matches `home-ai` and `game-ai-bots`. With a short
+or common tag, foreign projects can slip into the hits; check the tag in
+each hit, or pick a more specific tag. `topics("ai")` counts exactly and
+shows only `ai` itself, so the two can disagree. Spelling is folded as in
+the text (`gedächtnis` = `gedaechtnis`). `topics()` lists which tags exist.
+A tag without letters or digits (`++`, `*`) leaves the phrase empty and can
+never be searched: `remember` warns when storing one, and `recall` with such
+a `tag=` says so and points to `topics("++")`, which compares exactly. In a
+list next to a searchable tag (`tag="hafen,++"`) it is only skipped, with a
+note on top of the hits; `consolidate` reads `tag=` the same way.
 
 The filter sits **in the MATCH query, not in the WHERE clause**. A row
 filter of the form `rowid IN (SELECT …)` alongside `ORDER BY rank LIMIT n`
@@ -262,7 +346,11 @@ hits from ranks 6 to 8 out. Without the cap, the hit rate on 47 real
 reformulation chains rose from 53 to 64 %; what the fix costs on a grown
 dataset is covered in
 [MEASUREMENTS.md](MEASUREMENTS.md#the-ranking-fix-corrected-twice).
-The output notes which stage contributed.
+The output notes which stage contributed, judged by the slots shown, not
+by the candidates behind them: `(+ stem matches)` when a shown hit came from
+stage 4 and holds every term in some form, `(+ hits without all of the
+terms)` when a shown stage-4 hit holds only some of them — stage 4 joins
+the terms with `OR`.
 
 Whoever writes FTS5 syntax themselves (`"`, `*`, `()`, `AND`/`OR`/`NOT`)
 gets exactly that and no extension. If it isn't valid FTS5 — usually a
@@ -270,11 +358,25 @@ plain question with punctuation, `Ueberblick: welche Werkzeuge?` reads as
 a column filter — the same question runs through the stages as a word
 sequence instead, with the note "Sonderzeichen ignoriert" (special
 characters ignored). That's why you're allowed to type whole questions.
+The note also stands behind "No hits for: …", so an empty result says
+that the syntax was not used. Inside a phrase, `tags:` and `content:` are
+text, not columns: `"tags: lighthouse"` finds the quoted line.
+Single letters are dropped as noise (digits are kept). A query made only
+of them runs no search at all; the answer says so and suggests quotes
+(`"R"`), which do search the letter.
 The hyphen deliberately does **not** count as syntax — it shows up
-constantly in German questions.
+constantly in German questions. FTS5 rejects it inside syntax, though:
+`mcp-memory NOT fts5` is invalid as written. Before falling back,
+`recall` therefore tries the same query once more with every hyphenated
+word quoted (`"mcp-memory" NOT fts5`), which is how the tokenizer reads
+it anyway. Only if that fails too does the fallback run, and there
+`AND`/`OR`/`NOT`/`NEAR` are dropped instead of being searched as words
+(note: "operators ignored") — searched as a word, `NOT fts5` used to put
+the excluded entry first.
 
 On `limit`: the default is 8; a larger one mostly grows the returned
-payload.
+payload. The maximum is 50; above that the header says
+`(limit capped at 50)` when all 50 slots are filled.
 
 ### `tag=` is a hard filter — and says so when it hurts
 
@@ -335,8 +437,12 @@ which to pull up the entry. The sequence is then
 40 entries *per kind*; for a project with 351 entries that was 26,506
 characters before a single entry had been read. Now it is one page across
 all kinds, a line with the distribution over kinds, and a last line that
-counts what is missing and names the call that fetches it. `limit` is the
-page size (default 30 for the index, 40 rows for the board).
+counts what is missing and names the call that fetches it, with your own
+`limit` in it if you set one. `limit` is the page size (default 30 for the
+index, 40 rows for the board, at most 200); `page` pages the board as well.
+The board ends with a line counting entries without a tag, which appear in
+no row and are reachable only through `recall`. Pieces of a split memo
+carry the same "part n of m" note in the title index as in `recall`.
 
 That makes page 1 the answer to "what happened here lately" — and
 nothing more. It is sorted by date, so in a large project an older entry
@@ -369,7 +475,9 @@ when you're already looking at the full text.
 
 **About 6,000 characters per call**, in the order asked — so the id you
 want most goes first. What doesn't fit comes back as a title line, with
-the call that fetches it; `full=True` lifts the cap:
+the call that fetches it (at most ten title lines, then "... and N more";
+consecutive ids in the call are written as a range like `16-100`);
+`full=True` lifts the cap:
 
 ```
 3 weitere verlangt, nicht gezeigt (Deckel 6000 Zeichen je Aufruf) - weiter mit zeige("481,502,77"), alles auf einmal mit voll=True:

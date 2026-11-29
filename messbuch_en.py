@@ -163,6 +163,12 @@ TEXTE_EN = {
     "begonnen auf {b} gesetzt": "started set to {b}",
     "begonnen {b}": "started {b}",
     "{v} kann nicht auf sich selbst aufbauen. Nichts geaendert.": "{v} cannot build on itself. Nothing changed.",
+    "{k} kann nicht durch sich selbst abgeloest werden. Nichts geaendert.":
+        "{k} cannot be superseded by itself. Nothing changed.",
+    "Spanne '{s}' mischt zwei Arten. Nichts gespeichert.": "Range '{s}' mixes two kinds. Nothing saved.",
+    "Spanne '{s}' laeuft rueckwaerts. Nichts gespeichert.": "Range '{s}' runs backwards. Nothing saved.",
+    "Spanne '{s}' umfasst mehr Nummern, als die Reihe hat. Nichts gespeichert.": "Range '{s}' spans more numbers than the series has. Nothing saved.",
+    "{v} kann nicht auf sich selbst aufbauen. Nichts angelegt.": "{v} cannot build on itself. Nothing created.",
     "{k} baut nicht auf {v} auf - nichts herauszunehmen. Nichts geaendert.":
         "{k} does not build on {v} - nothing to remove. Nothing changed.",
     "Baut auf: {a}": "Builds on: {a}",
@@ -206,6 +212,8 @@ TEXTE_EN = {
         "Criterion: NONE - results of this series are observations.",
     "nachgetragen, Beleg: {n}": "backfilled, source: {n}",
     "NACH den ersten Messwerten geaendert: {wie}": "changed AFTER the first measurements: {wie}",
+    "; der Beleg des Nachtrags ({n}) gilt dem alten": "; the backfill source ({n}) refers to the old one",
+    " (nach Messwerten geaendert)": " (changed after measurements)",
     "festgelegt {ts}, NACH dem ersten Messwert ({erst})": "fixed {ts}, AFTER the first measurement ({erst})",
     "festgelegt {ts}": "fixed {ts}",
     ", vor dem ersten Messwert": ", before the first measurement",

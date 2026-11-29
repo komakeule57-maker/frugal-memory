@@ -26,6 +26,7 @@ Was die Bauart erzwingt, statt es der Sorgfalt zu ueberlassen:
     Rechnernamen (`#452`) ist hier immer mehrdeutig und wird abgewiesen.
 """
 
+import datetime
 import functools
 import re
 import sqlite3
@@ -70,6 +71,10 @@ _NACKTE_NUMMER = re.compile(r"(?<![\w#&/])#(\d{1,5})\b")
 # Bereich `werkbank#2762-#2789`: das zweite Ende erbt den Namen des ersten.
 _BEREICH = re.compile(r"(\w#\d{1,5})\s*(?:-|–|bis)\s*#(\d{1,5})\b")
 _ID = re.compile(r"\b([rme])(\d+)\b", re.I)
+# Spanne `m1-m3`, `m1-3`, `m1 bis m3`: so schreibt das Werkzeug seine eigenen
+# Ausgaben (_spanne), also wird sie so auch in ersetzt= uebernommen. Nur die
+# Enden zu nehmen liesse die Werte dazwischen still gueltig (0.5.1 Nr. 17).
+_ID_SPANNE = re.compile(r"\b([rme])(\d+)\s*(?:-|–|\bbis\b|\bto\b)\s*([rme]?)(\d+)\b", re.I)
 
 
 # --------------------------------------------------------------------------
@@ -108,6 +113,19 @@ def _ein(wort: str) -> str:
     for a, b in (("ü", "ue"), ("ä", "ae"), ("ö", "oe"), (" ", "_"), ("-", "_")):
         w = w.replace(a, b)
     return _EIN.get(w, w)
+
+
+def _datum_pruefen(begonnen: str) -> None:
+    # Das Muster allein liess 2026-13-45 durch, und das falsche Datum bestimmte danach
+    # die Sortierung der Tabelle (0.5.1 H63).
+    if not begonnen:
+        return
+    try:
+        ok = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", begonnen)) and bool(datetime.date.fromisoformat(begonnen))
+    except ValueError:
+        ok = False
+    if not ok:
+        raise _Fehler(_t("begonnen='{b}' hat nicht die Form JJJJ-MM-TT.", b=begonnen))
 
 
 def _jetzt() -> str:
@@ -193,7 +211,7 @@ CREATE INDEX IF NOT EXISTS chronik_reihe ON chronik(reihe);
 
 def _connect() -> sqlite3.Connection:
     """Wie im Gedaechtnis: je Aufruf oeffnen, WAL, Sperrfrist, Fremdschluessel an."""
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    ms._privat_anlegen(DB_PATH)
     conn = sqlite3.connect(DB_PATH, timeout=ms.SPERRFRIST)
     ms._wal_einschalten(conn)
     conn.execute("PRAGMA foreign_keys = ON")
@@ -274,7 +292,24 @@ def _status_setzen(conn, r, neu: str, ts: str, warum: str) -> None:
 def _ablosen(conn, tabelle: str, praefix: str, ids: str, reihe_id: int, durch: str, ts: str) -> list:
     """Markiert Zeilen derselben Reihe als abgeloest. Fremde oder unbekannte Ids weisen alles ab."""
     nummern = []
-    for p, n in _ID.findall(ids or ""):
+    def zeilen():
+        return conn.execute(f"SELECT COUNT(*) FROM {tabelle} WHERE reihe = ?",
+                            (reihe_id,)).fetchone()[0]
+    def spanne(m):
+        p, von, p2, bis = m.groups()
+        if p2 and p2.lower() != p.lower():
+            raise _Fehler(_t("Spanne '{s}' mischt zwei Arten. Nichts gespeichert.", s=m.group(0)))
+        if int(bis) < int(von):
+            raise _Fehler(_t("Spanne '{s}' laeuft rueckwaerts. Nichts gespeichert.", s=m.group(0)))
+        # Vor dem Ausrollen: eine Spanne, die mehr Nummern umfasst, als die Reihe
+        # Zeilen hat, kann nicht ganz zu ihr gehoeren. Ausgerollt kostete ein Tippfehler
+        # wie "m3-m3000000" 9 s und 533 MB, ein paar Nullen mehr den ganzen Speicher.
+        if int(bis) - int(von) >= zeilen():
+            raise _Fehler(_t("Spanne '{s}' umfasst mehr Nummern, als die Reihe hat. "
+                             "Nichts gespeichert.", s=m.group(0)))
+        return " ".join(f"{p}{n}" for n in range(int(von), int(bis) + 1))
+    ids = _ID_SPANNE.sub(spanne, ids or "")
+    for p, n in _ID.findall(ids):
         if p.lower() != praefix:
             raise _Fehler(_t("'{p}{n}' ist kein {was} (erwartet {praefix}<Zahl>). Nichts gespeichert.",
                              p=p, n=n, was=_t(_NAMEN[praefix]), praefix=praefix))
@@ -332,17 +367,30 @@ def reihe_anlegen(kennung: str, frage: str, kriterium: str, plan: str = "",
     begonnen = (begonnen or "").strip()
     if begonnen and not (nachtrag or "").strip():
         raise _Fehler(_t("begonnen= nur zusammen mit nachtrag= - eine neue Reihe beginnt heute."))
-    if begonnen and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", begonnen):
-        raise _Fehler(_t("begonnen='{b}' hat nicht die Form JJJJ-MM-TT.", b=begonnen))
+    _datum_pruefen(begonnen)
     ts = _jetzt()
     conn = _connect()
     conn.row_factory = sqlite3.Row
     try:
         if conn.execute("SELECT 1 FROM reihe WHERE kennung = ?", (kennung,)).fetchone():
             raise _Fehler(_t("'{k}' gibt es schon. Ergaenzen mit reihe_aendern, ansehen mit reihen.", k=kennung))
-        vorgaenger = [v for v in re.split(r"[\s,;]+", baut_auf or "") if v]
-        bekannt = {z[0].lower() for z in conn.execute("SELECT kennung FROM reihe")}
-        fremd = [v for v in vorgaenger if v.lower() not in bekannt]
+        # Wie bei reihe_aendern: ein Kuerzel wird zur vollen Kennung aufgeloest, sonst
+        # zeigt die gespeicherte Verbindung ins Leere (0.5.1 Nr. 53). Eine volle Kennung
+        # darf auf etwas ausserhalb des Messbuchs zeigen, ein unbekanntes Kuerzel nicht.
+        vorgaenger, fremd = [], []
+        for v in (v for v in re.split(r"[\s,;]+", baut_auf or "") if v):
+            # Vor _reihe: die eigene Kennung gibt es noch nicht und fiele sonst als
+            # fremder Verweis durch - die Reihe baute danach auf sich selbst auf.
+            if v.lower() == kennung.lower():
+                raise _Fehler(_t("{v} kann nicht auf sich selbst aufbauen. Nichts angelegt.", v=v))
+            try:
+                v = _reihe(conn, v)["kennung"]
+            except _Fehler:
+                if "/" not in v:
+                    raise
+                fremd.append(v)
+            if v.lower() not in {x.lower() for x in vorgaenger}:
+                vorgaenger.append(v)
         cur = conn.execute(
             "INSERT INTO reihe (kennung, projekt, frage, kriterium, kriterium_ts, nachtrag, plan, "
             "baut_auf, status, angelegt, bewegt, begonnen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -384,9 +432,11 @@ def reihe_aendern(kennung: str, status: str = "", kriterium: str = "", grund: st
     if status and status not in STATUS_HAND:
         raise _Fehler(_t("Status '{s}' gibt es nicht. Erlaubt: {erlaubt}.", s=status, erlaubt=_liste(STATUS_HAND)))
     begonnen = (begonnen or "").strip()
-    if begonnen and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", begonnen):
-        raise _Fehler(_t("begonnen='{b}' hat nicht die Form JJJJ-MM-TT.", b=begonnen))
-    if not any((status, kriterium, notiz, plan, abgeloest_durch, begonnen, (baut_auf or "").strip())):
+    _datum_pruefen(begonnen)
+    # Gestrippt pruefen: ein Feld aus Leerzeichen aendert nichts, und die Antwort
+    # "kennung: ." saehe sonst nach Erfolg aus (0.5.1 H65).
+    if not any(f.strip() for f in (status, kriterium or "", notiz or "", plan or "", abgeloest_durch or "",
+                                   begonnen, baut_auf or "")):
         raise _Fehler(_t("Nichts zu aendern angegeben."))
     ts = _jetzt()
     conn = _connect()
@@ -400,6 +450,9 @@ def reihe_aendern(kennung: str, status: str = "", kriterium: str = "", grund: st
             if not abgeloest_durch.strip():
                 raise _Fehler(_t("Status abgeloest braucht abgeloest_durch=<Kennung der Nachfolge-Reihe>."))
             nach = _reihe(conn, abgeloest_durch)
+            if nach["id"] == r["id"]:
+                raise _Fehler(_t("{k} kann nicht durch sich selbst abgeloest werden. Nichts geaendert.",
+                                 k=r["kennung"]))
             conn.execute("UPDATE reihe SET abgeloest_durch = ? WHERE id = ?", (nach["kennung"], r["id"]))
             _status_setzen(conn, r, "abgeloest", ts, _t("abgeloest durch {k}", k=nach["kennung"])
                            + (f": {grund.strip()}" if grund.strip() else ""))
@@ -437,20 +490,22 @@ def reihe_aendern(kennung: str, status: str = "", kriterium: str = "", grund: st
             dazu, weg = [], []
             for v in (v for v in re.split(r"[\s,;]+", baut_auf) if v):
                 raus = v.startswith("-")
-                v = v.lstrip("-")
+                v = roh = v.lstrip("-")
                 try:
                     v = _reihe(conn, v)["kennung"]
                 except _Fehler:
                     # Wie bei reihe_anlegen: eine volle Kennung darf auf etwas ausserhalb des
-                    # Messbuchs zeigen. Ein Kuerzel, das nicht eindeutig aufgeht, ist ein Fehler.
-                    if "/" not in v:
+                    # Messbuchs zeigen. Ein Kuerzel, das nicht eindeutig aufgeht, ist ein Fehler -
+                    # ausser beim Herausnehmen: vor 0.5.1 speicherte reihe_anlegen Kuerzel roh.
+                    if "/" not in v and not raus:
                         raise
                     if not raus:
                         fremd.append(v)
                 if v.lower() == r["kennung"].lower():
                     raise _Fehler(_t("{v} kann nicht auf sich selbst aufbauen. Nichts geaendert.", v=v))
                 if raus:
-                    treffer = [x for x in liste if x.lower() == v.lower()]
+                    treffer = ([x for x in liste if x.lower() == v.lower()]
+                               or [x for x in liste if x.lower() == roh.lower()])
                     if not treffer:
                         raise _Fehler(_t("{k} baut nicht auf {v} auf - nichts herauszunehmen. Nichts geaendert.",
                                          k=r["kennung"], v=v))
@@ -508,14 +563,17 @@ def rezept(kennung: str, befehl: str, arm: str = "", quelltext: str = "", parame
         alt = _ablosen(conn, "rezept", "r", ersetzt, r["id"], neu, ts)
         _chronik(conn, r["id"], _t("Rezept {neu}", neu=neu) + (f" ({arm.strip()})" if arm.strip() else "")
                  + (_t(", loest {alt} ab", alt=_spanne("r", alt)) if alt else ""), ts)
-        if r["status"] == "geplant":
+        # Auch nach einem Ergebnis: ein neuer Lauf soll wieder als still auffallen
+        # koennen, statt unter dem alten Urteil aus der Uebersicht zu altern (0.5.1 Nr. 18).
+        wieder = r["status"] in ("geplant", "ausgewertet")
+        if wieder:
             _status_setzen(conn, r, "laeuft", ts, _t("Rezept {neu}", neu=neu))
         conn.commit()
     finally:
         conn.close()
     return (_t("{neu} fuer {k}", neu=neu, k=r["kennung"])
             + (_t(", loest {alt} ab", alt=_spanne("r", alt)) if alt else "")
-            + (_t(". Status jetzt: {s}.", s=_aus("laeuft")) if r["status"] == "geplant" else "."))
+            + (_t(". Status jetzt: {s}.", s=_aus("laeuft")) if wieder else "."))
 
 
 @_werkzeug
@@ -529,7 +587,6 @@ def messwerte(kennung: str, zeilen: str, quelle: str = "", ersetzt: str = "") ->
         quelle: Woher die Zahlen stammen (Skript, Log, Datei).
         ersetzt: Abgeloeste Messwerte, z. B. "m3,m4".
     """
-    _nackte_nummern_pruefen(zeilen, quelle)
     werte = []
     for nr, zeile in enumerate((zeilen or "").splitlines(), 1):
         if not zeile.strip():
@@ -544,6 +601,9 @@ def messwerte(kennung: str, zeilen: str, quelle: str = "", ersetzt: str = "") ->
         werte.append((felder + ["", "", ""])[:5])
     if not werte:
         raise _Fehler(_t("Keine Messwerte in `zeilen`."))
+    # Wert, Start und n sind woertlich wie der Befehl beim Rezept: '#3' ist dort ein Rang
+    # oder eine Laufnummer. Groesse und Arm sind Beschriftung und werden geprueft wie dort.
+    _nackte_nummern_pruefen(quelle, *(w[0] for w in werte), *(w[2] for w in werte))
     ts = _jetzt()
     conn = _connect()
     conn.row_factory = sqlite3.Row
@@ -556,12 +616,14 @@ def messwerte(kennung: str, zeilen: str, quelle: str = "", ersetzt: str = "") ->
         alt = _ablosen(conn, "messwert", "m", ersetzt, r["id"], neu, ts)
         abloesung = _t(", loesen {alt} ab", alt=_spanne("m", alt)) if alt else ""
         _chronik(conn, r["id"], _t("Messwerte {neu}", neu=neu) + abloesung, ts)
-        if r["status"] == "geplant":
+        # Wie bei rezept: neue Werte nach dem Ergebnis heissen, die Reihe laeuft wieder.
+        if r["status"] in ("geplant", "ausgewertet"):
             _status_setzen(conn, r, "laeuft", ts, _t("Messwerte {neu}", neu=neu))
         conn.commit()
     finally:
         conn.close()
-    aus = _t("{neu} fuer {k}", neu=neu, k=r["kennung"]) + abloesung + "."
+    aus = _t("{neu} fuer {k}", neu=neu, k=r["kennung"]) + abloesung + (
+        _t(". Status jetzt: {s}.", s=_aus("laeuft")) if r["status"] == "ausgewertet" else ".")
     if not r["kriterium"]:
         aus += _t(" Die Reihe hat KEIN Kriterium - diese Werte koennen nur eine Beobachtung tragen.")
     return aus
@@ -658,10 +720,12 @@ def _kriterium_zeile(conn, r) -> str:
     if not r["kriterium"]:
         return _t("Kriterium: KEINS - Ergebnisse dieser Reihe sind Beobachtungen.")
     erst = conn.execute("SELECT MIN(ts) FROM messwert WHERE reihe = ?", (r["id"],)).fetchone()[0]
-    if r["nachtrag"]:
+    # Die spaetere Aenderung zuerst: der Beleg des Nachtrags gilt dem alten Kriterium (0.5.1 Nr. 54).
+    if r["kriterium_nachtraeglich"]:
+        wann = _t("NACH den ersten Messwerten geaendert: {wie}", wie=r["kriterium_nachtraeglich"]) + (
+            _t("; der Beleg des Nachtrags ({n}) gilt dem alten", n=r["nachtrag"]) if r["nachtrag"] else "")
+    elif r["nachtrag"]:
         wann = _t("nachgetragen, Beleg: {n}", n=r["nachtrag"])
-    elif r["kriterium_nachtraeglich"]:
-        wann = _t("NACH den ersten Messwerten geaendert: {wie}", wie=r["kriterium_nachtraeglich"])
     elif erst and erst < r["kriterium_ts"]:
         wann = _t("festgelegt {ts}, NACH dem ersten Messwert ({erst})", ts=r["kriterium_ts"], erst=erst)
     else:
@@ -671,7 +735,7 @@ def _kriterium_zeile(conn, r) -> str:
 
 
 def _zeige(conn, r, voll: bool) -> str:
-    teile = [f"{r['kennung']} - {_aus(r['status'])}" + (f" -> {r['abgeloest_durch']}" if r["abgeloest_durch"] else "")
+    teile = [f"{r['kennung']} - {_aus(r['status'])}" + (f" -> {r['abgeloest_durch']}" if r["status"] == "abgeloest" else "")
              + (_t(", begonnen {b}", b=r["begonnen"]) if r["begonnen"] and r["begonnen"] != r["angelegt"][:10] else "")
              + _t(", angelegt {a}, zuletzt {z}", a=r["angelegt"][:10], z=r["bewegt"])]
     h = _hinweise(conn, r)
@@ -687,8 +751,8 @@ def _zeige(conn, r, voll: bool) -> str:
             v + ("" if v.lower() in bekannt else _t(" (nicht im Messbuch)")) for v in r["baut_auf"].split(", "))))
     nachfolger = [z[0] for z in conn.execute(
         "SELECT kennung FROM reihe WHERE id != ? AND "
-        "(',' || REPLACE(LOWER(baut_auf), ' ', '') || ',') LIKE ?",
-        (r["id"], f"%,{r['kennung'].lower()},%"))]
+        "(',' || REPLACE(LOWER(baut_auf), ' ', '') || ',') LIKE ? ESCAPE '\\'",
+        (r["id"], "%," + r["kennung"].lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + ",%"))]
     if nachfolger:
         teile.append(_t("Darauf baut: {liste}", liste=", ".join(nachfolger)))
 
@@ -765,7 +829,8 @@ def _tabelle(conn, zeilen) -> list:
         stand = _aus(e["urteil"] if e and r["status"] == "ausgewertet" else r["status"])
         aus.append("| " + " | ".join([
             r["kennung"], r["begonnen"] or r["angelegt"][:10], stand, _kurz(r["frage"], 80),
-            _kurz(rezept, 40) or "-", _kurz(r["kriterium"], 80) or _t("KEINS"),
+            _kurz(rezept, 40) or "-", (_kurz(r["kriterium"], 80) or _t("KEINS"))
+            + (_t(" (nach Messwerten geaendert)") if r["kriterium_nachtraeglich"] else ""),
             _kurz(e["fazit"], 120) if e else "-"]) + " |")
     return aus
 
@@ -806,6 +871,10 @@ def reihen(kennung: str = "", projekt: str = "", status: str = "", suche: str = 
             sql += " AND projekt = ?"
             werte.append(projekt.strip())
         if status.strip():
+            # Ein Tippfehler filterte sonst alles weg, und das Messbuch sah leer aus (0.5.1 H62).
+            if _ein(status) not in STATUS:
+                raise _Fehler(_t("Status '{s}' gibt es nicht. Erlaubt: {erlaubt}.",
+                                 s=status.strip(), erlaubt=_liste(STATUS)))
             sql += " AND status = ?"
             werte.append(_ein(status))
         zeilen = conn.execute(sql + " ORDER BY bewegt DESC", werte).fetchall()
@@ -821,7 +890,8 @@ def reihen(kennung: str = "", projekt: str = "", status: str = "", suche: str = 
             bewertet.sort(key=lambda p: (p[0], p[1]["bewegt"]), reverse=True)
             zeilen = [r for _, r in bewertet]
             kopf = (_t("{n} Reihen zu '{s}'", n=len(zeilen), s=suche.strip()) + (f" in {muster}" if muster else "")
-                    + _t(" (beste zuerst)"))
+                    # Die Tabelle sortiert unten nach Beginn um und sagt das selbst.
+                    + ("" if tabelle else _t(" (beste zuerst)")))
             gezeigt, verborgen = zeilen, []
         else:
             if alle or status.strip() or muster:

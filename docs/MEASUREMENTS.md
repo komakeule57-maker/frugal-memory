@@ -485,6 +485,319 @@ after an update, guests are turned away until a regular session on that
 machine has opened the database once. Server processes still running the
 old code have to be restarted — they would set the schema version back.
 
+**Schema version 7 (0.5.1)** fixed a side effect of this folding: it ran
+before the stemmer and ate the `e` of an ending, so "Steuern" no longer
+met "Steuer" and "issues" no longer met "issue"; in English "AES" folded
+to "as". The stemmer now runs first, the ae/oe/ue part is German only. On
+the 2,141-entry copy, 275 real questions with gold, feedback loop off,
+`limit=8`, 0.5.0 against 0.5.1 on separate copies: gold among the 8 in
+**180 of 275 both times** (three ranks moved, no question won or lost;
+criterion fixed beforehand: at most one question fewer). On the copy's
+30,637 German words the new rules join 98 pairs of forms that did not meet
+before ("neu"/"neuen", "Steuer"/"Steuern", "Dauer"/"dauern") and separate
+none. The price is a class the gold run did not catch: with "ue" also
+read as letters, every word on -auer meets the verb on -auen, which
+0.5.0 kept apart: "Trauer"/"trauen", "Schauer"/"schauen",
+"Brauer"/"brauen", "Bauer"/"Bau", "sauer"/"Sau". They are not word
+families. Dropping the letter reading after a vowel with only "r" behind
+it would split them, but also "Dauer"/"dauern" and "Steuer"/"Steuern",
+the pairs the change is for; so it stays as it is. Rebuilding a schema-6
+file takes 13.2 s there (the gold run's 12.6 s started from a schema-5
+copy, 12.7 s in a separate run).
+
+**Decomposed characters (0.5.1, same rebuild).** Text written with
+combining marks (NFD, as macOS file names and some PDFs deliver it) is
+composed before it is stored, stemmed or asked, and old entries are
+rewritten once (see DESIGN.md, "One Unicode spelling"). Criteria fixed
+beforehand: gold among the 8 not below 179 of 275, no new false hit among
+the pairs that must stay apart, rebuild under 20 s, recall and file size
+at most 10 % worse. Measured against the commit before:
+
+| | before | after |
+|---|---|---|
+| 31 pairs that should meet, one side decomposed (German and English) | 2 | **31** |
+| 25 pairs that must stay apart: false hits | 14 | 1 |
+| gold among the 8 / at rank 1 (275 questions) | 180 / 68 | 180 / 68 |
+| rebuild 6 → 7, median of 3 alternating runs | 13.68 s | 13.82 s |
+| recall, median over the 275 questions | 7.43 ms | 7.45 ms |
+| file size after the rebuild | 8,957,952 B | 8,957,952 B |
+
+The 14 false hits before were fragments: "Bla" and "tter" found
+"Blätter", "rich" found "Zürich". The one that remains is new for
+decomposed text and unavoidable: "Bon" finds "Böen", because the folding
+turns "öe" into "o". Composed text has always behaved that way (the same
+pairs written composed score 31 and 1 on the old code), and behaving like
+composed text is the goal. The dataset cannot test the rule beyond that:
+one of its 2,141 entries holds a decomposed character ("ergänzt"). Its
+text was rewritten canonically equivalent, its two stem fragments became
+one stem, nothing else changed and no question moved. The gain is in the
+pairs, not in the gold run.
+
+**Long word parts (0.5.1, same rebuild).** The dictionary for compound
+splitting took words of 5 to 12 letters; it now takes up to 20, and a
+word whose split contains a long part keeps the split with short parts
+too (see DESIGN.md). Same criteria as above, plus: at most 10 % wrong
+splits in a sample of 40 drawn by position, and no more than 1 % of the
+existing connections lost. Measured against the commit before, on the
+dataset's own dictionary:
+
+| | before | after |
+|---|---|---|
+| dictionary | 18,253 words | 23,107 words |
+| words split / connections (word, part) | 3,855 / 7,768 | 3,928 / 7,946 |
+| connections lost | | 0 |
+| 30 pairs that should meet (26 long parts, 4 that held before) | 4 | **21** |
+| 24 pairs that must stay apart: false hits | 0 | 1 |
+| gold among the 8 / at rank 1 (275 questions) | 180 / 68 | 179 / 68 |
+| rebuild 6 → 7, median of 3 alternating runs | 13.63 s | 8.11 s |
+| recall, median over the 275 questions | 7.44 ms | 7.49 ms |
+| file size after the rebuild | 8,957,952 B | 9,072,640 B (+1.3 %) |
+| deriving one entry on save (median of 60 entries) | 2.24 ms | 2.35 ms |
+
+In the sample of 40 changed words every boundary is right
+(`abhaengigkeit` + `freiheit`, `konfiguration` + `datei`,
+`treffer` + `wahrscheinlichkeit`); in all 104 one is wrong,
+`verbindungsfehl` + `schlag`, from a word cut off at a line break. That
+is also the one false hit among the pairs ("Schlag" finds
+"Verbindungsfehlschlag"). It could only be avoided by dropping the long
+reading wherever a short one exists, which would give up 31 of the 104
+words. Of the nine pairs that still do not meet, six have a first part
+that sits in the dictionary with its linking letter (`schnittstellen`,
+`quantisierungs`, `plausibilitaets`) and three a second part under five
+letters (`Baum`, `Wert`, `Ton`). Both limits are older than this change.
+
+The gold run lost one question and won none, which the criterion counts
+as a tie: for a five-term question ending in "Konfiguration" five entries
+with a `Konfigurations…` compound now enter as word-part hits, ahead of
+the stem hits, and push the gold from rank 8 to beyond it. Only two of
+the 275 result lists changed at all. So the gain is in what a single
+long word finds, and the price is the one the cascade already pays for
+short parts: in a question of several terms, a word-part hit on one of
+them comes before a stem hit. Without the second split the change would
+have cost 56 existing connections (0.7 %).
+
+The rebuild got faster although it does more: profiling it for this
+change showed that it copied the whole dictionary once per entry
+(`vokab | own words`). With the larger dictionary that took the rebuild
+from 13.6 to 17.3 s; now the copy is made only when an entry's words are
+missing, which after refilling the dictionary is never.
+
+**An inflected last part (0.5.1, tried and dropped).** This rule was in
+0.5.1 until the final check and was taken out before the release (the
+final check is at the end of this part); the numbers stay as the record.
+A compound that did not split at all could end in a known word of at
+least 7 letters plus `n`, `e`, `s`, `en` or `es`. Same criteria. Two wider versions
+were measured first and dropped; the numbers are against the commit
+before, on the dataset's own dictionary:
+
+| | before | wide: base form also beside a known inflected part | narrow, base from 5 letters | **narrow, base from 7 letters (in)** |
+|---|---|---|---|---|
+| 30 pairs that should meet | 0 | 26 | 4 | 4 |
+| 20 pairs that must stay apart: false hits | 0 | **12** | 2 | 0 |
+| words newly split / connections added | | 154 / 1,220 | 154 / 345 | 90 / 207 |
+| wrong among the newly split words | | not judged | 4 of 40 sampled, **21 of all 164** | 2 of 40 sampled, 3 of all 100 |
+| connections lost | | 0 | 0 | 0 |
+| gold among the 8 / at rank 1 | 179 / 68 | 179 / 68 | | 179 / 68 |
+
+The wide version is the one that would make "Karte" find
+"Speicherkarten", and it did not cost a gold question. It fails on the
+pairs chosen against it: "Stelle" found "sicherstellen" and
+"bereitstellen", "Falle" found "zusammenfallen", "Weise" found
+"zurückweisen", "Reife" found "Zusatzreifen", "schade" found
+"Wasserschaden", "Theme" found "Hauptthemen". Without parts of speech a
+verb on `-n` cannot be told from a plural, and the rule says: when in
+doubt, do not join. The narrow version with a 5-letter base then split
+"Fallstricke" (14 entries of the dataset) into `falls` + `trick`,
+"thematische" into `thema` + `tisch` and "Regeneration" into `regen` +
+`ratio`; in the sample that was exactly the 10 % the criterion allows,
+over all 164 words 12.8 %. With 7 letters the two sampled errors and the
+third in the full list are one word family: `durchschreiten`,
+`überschreiten` (→ `schreit`) and `grundlegendes` (→ `legende`).
+
+What is in therefore reaches little: of the 30 pairs it joins the four
+whose inflected form the dataset does not know on its own
+("Katalysator"/"Reaktorkatalysatoren", "Zustand"/"Gefechtszustandes",
+"Konfiguration"/"Netzwerkkonfigurationen",
+"Geschwindigkeit"/"Sturmgeschwindigkeiten"); 22 have a last part like
+`karten` or `dateien` that is a dictionary word already, and four are the
+announced limits (`-se`, umlaut plural, `-er`). Rebuild 8.31 → 8.33 s,
+recall 7.46 → 7.50 ms, file size unchanged. 10 of the 275 result lists
+changed in the places below the gold, the gold's own rank in none (an
+earlier version of this section said no list changed; an independent
+check counted the 10, and the measurement files show them). An
+independent check of 16 pairs that should meet and 18 that must stay
+apart found all 16 meeting (0 before) and 2 new false hits:
+"Mandarin" finds "Dosenmandarine" and "Legende" finds "grundlegendes".
+Both are the error class of the 3 wrong splits above, a known word plus
+an ending that makes a different word, and no base length avoids it
+(`mandarin` has eight letters). The base length is the free parameter here, and the
+result depends on it: 5, 6, 7 and 8 letters give 21 of 164, 10 of 133,
+3 of 100 and 0 of 72 wrong splits. It was set after seeing the errors at
+5, so the 3 % is a fit to this dataset and not a prediction for another
+one.
+
+**The ending has to fit (review of the above, also dropped).** A second
+check found the error class easy to hit on purpose (below), so the rule
+was made to ask the base form's own ending which inflection it takes (no
+word list). Against the state before, through `recall` with
+a fresh file per pair: the two earlier lists of the checks 19 + 15 of 22 +
+17 meeting instead of 20 + 15, false hits 3 of 16 and 0 of 18 instead of
+15 and 11; a new list of 27 + 25 pairs, the pairs that must stay apart
+chosen against the classes, 22 of 27 meeting instead of 27 and 2 of 25
+false hits instead of 21. What is lost is lost on purpose: the dative
+plural after `-el`/`-er` and after other consonants (`Dockercontainern`,
+`Prüfberichten`, `Folgeproblemen`). The 5 false hits left were: a noun on `-e` plus `n` that is also the verb
+(`Schraube`/`zusammenschrauben`, `Schleife`/`Messerschleifen`,
+`Schlinge`/`herunterschlingen`) and a noun made from an adjective
+(`konstant`/`Federkonstanten`, `senkrecht`/`Mittelsenkrechte`). On the
+dataset nothing is newly split; 32 of 8,153 word-part connections are
+lost (0.39 %), 6 of them the wrong `schreit` and `legende` splits, the
+rest correct ones such as `kettengliedern` → `glieder`. Gold among the 8
+179 → 179, at rank 1 68 → 68, none of the 275 lists changed. Rebuild
+12.01 → 10.19 s (median of 3 alternating rounds, the first rounds ran
+slower for both), recall 7.54 → 7.57 ms, file size unchanged.
+
+**Final check: dropped.** The criterion was fixed before the first
+measurement: at least 40 % of the pairs that should meet, at most 10 %
+false hits among the pairs that must stay apart, every false hit of a
+kind already named, gold at least 179. An independent check with fresh
+lists (41 + 31 pairs, chosen against the classes, through `recall` with a
+fresh file per pair) found 31 of 41 meeting (0 before the rule) but 18 of
+31 false hits (0 before), all of them new. 13 of the 18 are the named
+kind, a noun on `-e` plus `n` that is also the verb, and it hit every
+such pair tested ("Stütze"/"unterstützen", "Scheide"/"unterscheiden",
+"Brücke"/"überbrücken"). Without that group 5 of 18 remain (28 %), still
+far over 10 %, so the result does not hang on how the lists were drawn.
+The other five: participles that make nouns
+("abgeordnet"/"Bundestagsabgeordnete", "beauftragt", "gefangen"),
+"Dividend"/"Aktiendividende", and one kind that had not been named:
+a noun whose plural is `-en` that is also a verb with it
+("Wirtschaft"/"herunterwirtschaften"). Gold 179 of 275 with and without
+the rule, 68 at rank 1, so the gold showed neither use nor harm. Two of
+four conditions failed clearly, so the rule was taken out (`zerlege` is
+again what it was before it). The same lists against the end state:
+0 of 41 meeting, 0 of 31 false hits. The figure "5 among 59" above
+understated how easy the named kind is to hit; the final check found
+13 of 13. The gap stays and is named in DESIGN.md.
+
+**German derivations and "sicher" (0.5.1, same rebuild).** A word on
+`-ig` or `-lich` gets further stems beside its old one, and `sicher`
+keeps its `er` (see DESIGN.md). Same criteria, with the sample of 40
+drawn from the word pairs that newly share a stem. Measured against the
+commit before; the middle column is the Snowball way, measured and
+dropped, and the table shows the first version that went in (one second
+stem for every form):
+
+| | before | noun also loses `-ig`/`-lich` | **second stem for the adjective or verb (in)** |
+|---|---|---|---|
+| 34 pairs that should meet | 11 | 34 | **34** |
+| 27 pairs that must stay apart: false hits | 4 | **14** | 0 |
+| dataset, 30,780 German words: pairs newly sharing a stem | | 242 | 201 |
+| pairs separated | | 4 | 4 |
+| wrong in the sample of 40 new pairs | | not judged | 0 |
+| gold among the 8 / at rank 1 | 179 / 68 | | 179 / 68 |
+| rebuild 6 → 7, median of 3 alternating runs | 8.33 s | | 8.51 s |
+| recall, median over the 275 questions | 7.50 ms | | 7.50 ms |
+| file size after the rebuild | 9,072,640 B | | 9,121,792 B (+0.5 %) |
+
+The four false hits before were "sich" against "sicher", "sichere",
+"sicheren" and "sichern"; they are also the four separated pairs, the
+only ones of 16,416. The 14 of the dropped version are inherited ones:
+"abhängig" already meets "Abhang", "zuständig" meets "Zustand", "häufig"
+meets "Haufen", "flüssig" meets "Fluss", and a noun that falls to the
+same short stem as its adjective meets them all. With two stems the
+adjective keeps its old (partly false) friends, and the noun gets only
+the adjective. The new pairs in the sample are all of one kind:
+"abhängig"/"Abhängigkeit", "häufig"/"Häufigkeit",
+"bestätigen"/"Bestätigung", "veröffentlichen"/"Veröffentlichung",
+"zuverlässig"/"Zuverlässigkeit", "sicher"/"Sicherungen". The English
+stemmer is untouched (0 of 3,199 words changed). No result list of the
+275 questions changed, so here too the gain shows in the pairs only.
+Not solved, and the same kind of gap: a verb on `-ern` does not meet its
+noun on `-erung` (`ändern` → `and`, `Änderung` → `ander`), and `andere`
+falls to `and` as well, the English word.
+
+That first version did not hold. An independent check chose 20 pairs of
+its own against the rule and found 3 new false hits the pairs above had
+missed: "billig" found "Billigung", "kundig" found "Kündigung",
+"steinig" found "Steinigung" — an adjective on `-ig` and a noun on
+`-igung` from a verb that is a different word today. Its 16 changed
+result lists (above: "none") were real as well; the gold's rank moved in
+none. So the rule was narrowed, with the criterion for the narrower
+version fixed before measuring it: no false hit that the first version
+did not have, none of the three left, no pair lost that met before
+except at most 1 % of the 201 new ones, no first stem changed, and the
+four general criteria. Three arms, each the real source with one
+replacement; the one that went in gives the adjective and its noun on
+`-keit` a stem of their own (`abhangigkeit`), and the stem of the noun on
+`-ung` (`bestatig`) only to a form on `-en`, the one that can be a verb.
+Against the commit before K4 (the inflected last part still in), on fresh
+files through `recall`:
+
+| | before K4 | first version | **narrowed (in)** |
+|---|---|---|---|
+| independent check: 21 pairs that should meet | 2 | 17 | **17** |
+| independent check: 20 pairs that must stay apart, false hits | 2 | 5 | **2** (both old: "lustig"/"Lust", "richtig"/"Richter") |
+| 34 + 27 pairs above (stems) | 11, 4 false | 34, 0 false | **34, 0 false** |
+| 28 + 30 pairs against the `-igung` rule (stems) | 0, 4 false | 28, 26 false | 25, 7 false |
+| 17 + 33 pairs against the narrowed rule (`recall`) | 2, 9 false | 17, 22 false | 12, 13 false |
+| dataset: pairs newly sharing a stem / separated | | 201 / 4 | 199 / 4 |
+| wrong in the sample of 40 new pairs | | 0 | 1 ("fertigen"/"Fertigkeit") |
+| first stems changed (30,780 words) | | 6 (`sicher`) | 6 (`sicher`) |
+| gold among the 8 / at rank 1 | 179 / 68 | 179 / 68 | 179 / 68 |
+| rebuild 6 → 7, median of 3 alternating runs | 8.54 s | | 8.49 s |
+| recall, median over the 275 questions | 7.52 ms | | 7.67 ms (+2.1 %) |
+| file size after the rebuild | 9,072,640 B | 9,121,792 B | 9,166,848 B (+1.0 %) |
+
+What remains is two classes, both named in DESIGN.md and neither
+separable without parts of speech. Of the 7 false hits in the third row
+three are new against the state before K4, all "fertig"/"Fertigkeit"
+(the noun on `-keit` is a different word). Of the 13 in the fourth row
+four are new, all an adjective on `-en` that reads as a verb:
+"billigen", "kundigen", "steinigen", "massigen" (with umlauts folded,
+"Mäßigung"); the other nine were there before K4 ("nötig"/"Nötigung"
+falls to one stem already). The price against the first version is
+forms the narrowed rule does not count as verbs: "Verteidiger",
+"Beschleuniger", "Reinigern" and "ich bestätige" no longer meet their
+noun on `-ung` (2 of the 201 dataset pairs, both "Verteidiger"); none of
+them met before K4. 12 of the 275 result lists differ from the first
+version and 26 from the state before K4; the gold moved in one question,
+from rank 4 to 3 (a question the set holds twice).
+
+A second independent check (27 + 27 pairs through `recall`, fresh file
+per pair) found 26 of 27 meeting instead of 2 and 5 false hits instead
+of 3. One new false hit had gone unnamed: "massig" (bulky) and
+"massigen" meet "Mäßigkeit". With umlauts folded "massig" is "mäßig"
+and carries its own `-keit` stem `massigkeit`, in every form, not only
+on `-en`. It is named now in the code, in DESIGN.md and in the test;
+it cannot be lifted without giving up the folding. The same check found
+the K3 class easy to hit on purpose: 11 false hits among 18 pairs
+chosen against it ("Tablett"/"Schmerztablette",
+"Verbund"/"internetverbunden"), against 3 wrong splits of 100 on the
+dataset; with the ending fitted to the base form, 5 of 59, and in the
+final check 18 of 31, after which the rule was dropped (see above).
+
+**The three that stay, together** (decomposed characters, long word
+parts, derivations), the end state against the state before them, on
+fresh copies after the inflected last part was taken out: gold among the
+8 in 179 of 275 instead of 180 (the one question lost to the long word
+parts, none won), at rank 1 68 both times; rebuild of a schema-6 file
+13.50 → 8.47 s (median of 3 alternating runs), recall 7.76 → 7.60 ms
+(-2.1 %, within the noise of the runs), file 8,957,952 → 9,158,656 B
+(+2.2 %). 27 of the 275 result lists changed, the gold's rank in two
+questions: the lost one, and one that the set holds twice, from rank 4
+to 3. Against the state with the rule still in:
+gold unchanged, 7 lists changed below the gold, 8 fewer entries with
+word parts (1,827 → 1,819). A file created and filled by 0.5.0, German and English,
+reaches this state in one step on the first call of its owner; a
+`frugal-memory-nachziehen --dry-run` afterwards finds nothing to change.
+The gold run did not improve with any of the four, the dropped one
+included. It could hardly
+have: its questions are those of past sessions, asked in the words the
+entries were written in, and the stem and word-part stage only fills
+slots the exact stages leave open. What the three changes buy is in the
+pairs: a word asked in another form than it was stored in.
+
 ### The Cascade Against Plain OR
 
 Measured 2026-10-04, prompted by a comparison with another memory tool whose

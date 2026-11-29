@@ -13,18 +13,38 @@ The import writes to the same file the server uses when installed the same
 way: `~/.local/share/frugal-memory/memory.db` for pip and uvx, `memory.db`
 next to the script for a checkout, `MEMORY_DB` if set. Run it with the same
 `MEMORY_LANG` as the server; a database built in the other language is
-refused rather than mixed. `--dry-run` (German: `--trocken`) only counts.
-Unknown options are refused before anything is read.
+refused rather than mixed. `--dry-run` (German: `--trocken`) only counts,
+and on a path where no database exists yet it creates none (until 0.5.0 it
+did, and the empty file was then tied to the shell's language). A file
+from an older version is only read, not rebuilt; the dry run says that the
+real import raises its schema version, after which servers on the older
+code refuse it (the first 0.5.1 draft already rebuilt it in the dry run).
+Unknown options, and a second folder (one folder per run), are refused
+before anything is read.
 
-Reads a folder full of `*.md` files paragraph by paragraph, tag = file
-name, timestamp from the `modified` frontmatter (otherwise file time).
+Reads a folder full of `*.md` files paragraph by paragraph, as UTF-8
+whatever the system encoding; a file that is not valid UTF-8 is skipped
+with a message naming it, not reinterpreted. Tag = file name, timestamp
+from the `modified` frontmatter, never from the body (otherwise file
+time). Frontmatter is cut
+only when the file starts with `---` and the block up to the next `---`
+line looks like YAML: keys in lower case (`name:`, `description:`),
+indented lines and `- ` list items only below a key, no `#` line. A
+heading, a bare list or a sentence like `Note: ...` between two lines is
+kept as text, and so is a block with a YAML comment; until 0.5.0
+everything before the second `---` anywhere in the text was dropped, a
+table's `|---|---|` included.
 Without a folder it tries Claude Code's memory folder for the current
-directory (`~/.claude/projects/<cwd>/memory`) and otherwise lists the
-ones it finds. Callable repeatedly: paragraphs already present are
-skipped, and so are paragraphs under 40 characters (headings, fragments).
+directory (`~/.claude/projects/<cwd>/memory`, every character other than
+a letter or digit turned into `-`, as Claude Code does) and otherwise lists
+the ones it finds. Callable repeatedly: paragraphs already present are
+skipped, and so are paragraphs under 40 characters (headings, fragments);
+the summary counts the ones left out, in `--dry-run` too.
 Paragraphs over 1200 characters are split at preferred break points
 (paragraph > line > sentence > semicolon > `, **` > comma), and as a last
-resort hard at 1200 characters.
+resort hard at 1200 characters. The pieces of a split paragraph are all
+kept, however short: until 0.5.0 a closing sentence under 40 characters
+fell away unnoticed.
 
 Imported entries go through the same derivations as `remember` (stems and
 word parts in the index's spelling, tag and word directories), and cut-up
@@ -90,8 +110,11 @@ otherwise `` `applyItemsSync` lautlos verschwanden`` would slip through as
 a fragment. The tag is the second safeguard: without it, the last note of
 one project would stick to the first note of the next.
 
-The detection runs at the end of every import, and only over the entries
-that import has just read; chains already marked stay as they are. Until
+The detection runs at the end of every import, and only over the pieces
+of one paragraph that import has just cut apart; chains already marked stay
+as they are. Two paragraphs the author separated never become a chain, even
+when the first ends without punctuation and the second starts in lower case
+(`npm install ...`) - until 0.5.1 they did. Until
 0.3.0 every `nachziehen.py` ran it again over the whole memory, and there it
 also bound new, unrelated entries into "split memos" when one happened to
 start in lower case or with "Why …" - `recall` then showed only one of

@@ -28,7 +28,8 @@ jedem `remember` ein Geraet im Netz des Nutzers an, das ihm nicht gehoert.
 
 Einschalten: `MEMORY_FC_URL` **und** `MEMORY_FC_MODELL` setzen, bei Bedarf
 `MEMORY_FC_SCHLUESSEL`. Voruebergehend abschalten, ohne die Adresse zu
-verlieren: `MEMORY_FC_AUS=1`.
+verlieren: `MEMORY_FC_AUS=1`. Jeder nicht leere Wert schaltet ab, auch 0 oder
+false: lieber einmal zu oft aus als private Notizen ungewollt im Netz (0.5.1 H71).
 
 **Jede OpenAI-kompatible Gegenstelle geht**, nicht nur das Board: ein Modell auf
 dem eigenen Rechner (llama.cpp, Ollama, vLLM), im eigenen Netz oder bei einem
@@ -50,11 +51,14 @@ Geraets im eigenen Netz eine Cloud-Schnittstelle eintraegt, schickt seine
 privaten Notizen dorthin.
 """
 
+import ipaddress
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # OHNE VORGABE, und das ist Absicht: der Faktencheck ist ein Opt-in. Eine fest
@@ -76,6 +80,26 @@ def _umgebung(*namen: str, vorgabe: str = "") -> str:
         if wert:
             return wert
     return vorgabe
+
+
+# Unbrauchbare Zahlwerte als (Variable, Wert, genommen). Ein float("25s")
+# beim Import brach bis 0.5.1 das ganze Modul ab: remember pruefte danach still
+# gar nicht mehr, und pruefe zeigte auf die Datei statt auf die Variable
+# (0.5.1 H53). Ein Tippfehler soll den Faktencheck nicht abschalten, sondern
+# in zustand() benannt werden.
+_ZAHLFEHLER = []
+
+
+def _zahl(name: str, vorgabe, art=float):
+    """Zahl aus der Umgebung; bei einem ungueltigen Wert die Vorgabe, vermerkt."""
+    wert = os.environ.get(name, "").strip()
+    if not wert:
+        return art(vorgabe)
+    try:
+        return art(wert)
+    except ValueError:
+        _ZAHLFEHLER.append((name, wert, vorgabe))
+        return art(vorgabe)
 
 
 URL = os.environ.get("MEMORY_FC_URL", "").strip().rstrip("/")
@@ -112,22 +136,22 @@ AUS = bool(_umgebung("MEMORY_FC_OFF", "MEMORY_FC_AUS")) or not URL or not MODELL
 # `axllm` bedient nur eine Anfrage zugleich, eine noch laufende Antwort haelt
 # also auch `/v1/models` auf. Einmal gemessen 1,57 s - mit 1,5 s Frist haette
 # die Probe ein voellig gesundes Board fuer fuenf Minuten gesperrt.
-PROBE_FRIST = float(os.environ.get("MEMORY_FC_PROBE", "3.0"))   # Sekunden
-FRAGE_FRIST = float(os.environ.get("MEMORY_FC_FRIST", "20"))    # je Paar
-BUDGET = float(os.environ.get("MEMORY_FC_BUDGET", "25"))        # je Aufruf
-SPERRE = float(os.environ.get("MEMORY_FC_SPERRE", "300"))       # nach Fehlschlag
+PROBE_FRIST = _zahl("MEMORY_FC_PROBE", 3.0)   # Sekunden
+FRAGE_FRIST = _zahl("MEMORY_FC_FRIST", 20)    # je Paar
+BUDGET = _zahl("MEMORY_FC_BUDGET", 25)        # je Aufruf
+SPERRE = _zahl("MEMORY_FC_SPERRE", 300)       # nach Fehlschlag
 
 # Kurze Sperre fuer den abgelehnten Verbindungsversuch. Der kostet gemessen
 # 2-3 ms, das Geraet lebt also und nur der Dienst fehlt - typisch laedt `axllm`
 # gerade sein Modell. Zwischen Start und LISTEN vergehen gemessen 11-18 s
 # (#1346), und genau so lang wird geschwiegen. Die lange Sperre waere hier
 # falsch: fuenf Minuten ohne Vermerke wegen fuenfzehn Sekunden Anlauf.
-SPERRE_KURZ = float(os.environ.get("MEMORY_FC_SPERRE_KURZ", "15"))
+SPERRE_KURZ = _zahl("MEMORY_FC_SPERRE_KURZ", 15)
 
 # 200 Zeichen je Notiz ist der ausgemessene Arbeitspunkt (#1327): bei 260 wurde
 # das Ergebnis nicht besser, sondern minimal schlechter, und der Prompt naeher
 # an die 384 Token Prefill des Boards.
-MAXZ = int(os.environ.get("MEMORY_FC_ZEICHEN", "200"))
+MAXZ = _zahl("MEMORY_FC_ZEICHEN", 200, int)
 
 # Woertlich die gemessene Anweisung. Wer sie umformuliert, macht #1327 ungueltig -
 # schon der Wechsel von der kurzen auf diese lange Fassung hat die Fehlalarme
@@ -148,6 +172,23 @@ _THINK = re.compile(r"<think>.*?</think>", re.S)
 _KOPF = re.compile(r"\*\*(.+?)\*\*")
 
 _sperre_bis = 0.0   # monotone Uhr; 0 = keine Sperre
+# Warum die letzte Anfrage nichts brachte, als Schluessel in _GRUENDE (samt
+# HTTP-Code). Bis 0.5.0 gab es dafuer nur "nicht erreichbar oder zu langsam":
+# wer einen falschen Schluessel oder ein Denkmodell eintrug, suchte danach einen
+# Netzfehler, den es nicht gab (0.5.1 Nr. 45). None = die letzte Antwort taugte.
+_letzter_grund = None
+
+_GRUENDE = {
+    "zeit": ("Zeitueberschreitung", "timeout"),
+    "abgelehnt": ("Verbindung abgelehnt", "connection refused"),
+    "netz": ("nicht erreichbar", "unreachable"),
+    "unlesbar": ("Antwort unlesbar", "unreadable response"),
+    "leer": ("leere Antwort", "empty answer"),
+    "denken": ("Denkblock nicht abgeschlossen, max_tokens zu knapp",
+               "unfinished <think> block, max_tokens too small"),
+    "wort": ("Antwort ohne Urteilswort", "answer without a verdict word"),
+    "modell": ("Modell nicht unter /v1/models", "model not listed at /v1/models"),
+}
 
 
 def _kurz(text: str, n: int = None) -> str:
@@ -180,14 +221,84 @@ def deckungsgleich(a: str, b: str) -> bool:
     return _kurz(a) == _kurz(b)
 
 
+class _KeineUmleitung(urllib.request.HTTPRedirectHandler):
+    """Umleitungen nicht folgen. urllib nahm dabei den Authorization-Kopf mit
+    und machte aus dem POST ein GET - der Schluessel ging an ein Ziel, das nie
+    eingetragen war, und eine Antwort kam ohnehin nicht (0.5.1 Nr. 43). Der
+    3xx kommt so als HTTPError an und steht in zustand()."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _lokal(url: str) -> bool:
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _oeffner():
+    """Eigener Opener statt `urlopen`: ohne Umleitungen, und fuer eine Adresse
+    auf diesem Rechner ohne Proxy. Der Standard folgte http_proxy auch fuer
+    127.0.0.1, solange no_proxy fehlte - Notizauszuege und Schluessel gingen an
+    den Proxy statt ans eingetragene Modell (0.5.1 Nr. 43). Entfernte Adressen
+    nehmen den Proxy weiter: in einer Firmenumgebung ist er oft der einzige Weg
+    hinaus, und ihn zu umgehen hiesse, die Einrichtung dort zu brechen."""
+    teile = [_KeineUmleitung()]
+    if _lokal(URL):
+        teile.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*teile)
+
+
 def _post(pfad: str, last, frist: float):
+    """Eine Anfrage, die nach `frist` Sekunden INSGESAMT aufgibt.
+
+    `timeout=` allein gilt je Lesevorgang des Sockets: eine Gegenstelle, die
+    alle paar Sekunden ein Byte schickt, hielt `remember` beliebig lange auf,
+    Frist und Budget liefen nie ab (0.5.1 Nr. 46). Deshalb liest ein Faden, und
+    hier wird nur `frist` lang gewartet; das deckt auch Namensaufloesung und
+    Verbindungsaufbau ab. Bleibt der Faden haengen, endet er als Daemon, sobald
+    die Gegenstelle aufhoert, und die Sperre danach haelt weitere fern."""
     d = json.dumps(last).encode() if last is not None else None
     kopf = {"Content-Type": "application/json"} if d else {}
     if SCHLUESSEL:
         kopf["Authorization"] = "Bearer " + SCHLUESSEL
     r = urllib.request.Request(URL + pfad, d, kopf)
-    with urllib.request.urlopen(r, timeout=frist) as f:
-        return json.load(f)
+    aus = {}
+
+    def holen():
+        try:
+            with _oeffner().open(r, timeout=frist) as f:
+                aus["wert"] = json.load(f)
+        except BaseException as fehler:
+            aus["fehler"] = fehler
+
+    faden = threading.Thread(target=holen, daemon=True)
+    faden.start()
+    faden.join(frist)
+    if faden.is_alive():
+        raise TimeoutError(f"keine vollstaendige Antwort in {frist:.1f} s")
+    if "fehler" in aus:
+        raise aus["fehler"]
+    return aus["wert"]
+
+
+def _grund(fehler: BaseException):
+    """Die Art des Fehlschlags fuer zustand(); HTTP mit Code."""
+    if isinstance(fehler, urllib.error.HTTPError):
+        return ("http", fehler.code)
+    ursache = getattr(fehler, "reason", fehler)
+    if isinstance(fehler, TimeoutError) or isinstance(ursache, TimeoutError):
+        return ("zeit", None)
+    if isinstance(ursache, ConnectionRefusedError):
+        return ("abgelehnt", None)
+    if isinstance(fehler, OSError):
+        return ("netz", None)
+    return ("unlesbar", None)
 
 
 def _sperrdauer(fehler: BaseException) -> float:
@@ -213,6 +324,11 @@ def _sperren(dauer: float = SPERRE) -> None:
     _sperre_bis = time.monotonic() + dauer
 
 
+def _merken(grund) -> None:
+    global _letzter_grund
+    _letzter_grund = grund
+
+
 def erreichbar() -> bool:
     """Kurze Vorprobe. Schweigt bei jedem Fehler und sperrt danach - kurz, wenn
     nur der Dienst fehlt, lang sonst (siehe `_sperrdauer`).
@@ -233,18 +349,25 @@ def erreichbar() -> bool:
         namen = [m.get("id") for m in antwort.get("data", [])]
         if MODELL not in namen:
             # Falsches Modell geladen: die gemessenen Zahlen gelten dann nicht.
+            _merken(("modell", None))
             _sperren()
             return False
         return True
     except Exception as fehler:
+        _merken(_grund(fehler))
         _sperren(_sperrdauer(fehler))
         return False
 
 
-def urteil(a: str, b: str, frist: float = FRAGE_FRIST):
+def urteil(a: str, b: str, frist: float = FRAGE_FRIST, gekuerzt: bool = False):
     """Ein Paar beurteilen. Gibt WIDERSPRUCH / FORTSCHRITT / UNABHAENGIG - oder
     None, wenn das Board nicht antwortet oder etwas anderes sagt als die drei
-    Worte. None heisst immer 'kein Hinweis', nie 'kein Widerspruch'."""
+    Worte. None heisst immer 'kein Hinweis', nie 'kein Widerspruch'.
+
+    `gekuerzt`: die Frist ist nur der Rest eines Zeitbudgets. Laeuft sie dann
+    ab, sagt das nichts ueber das Geraet - ein Modell mit 10 s je Antwort ist
+    auf der CPU normal. Bis 0.5.0 sperrte das fuenf Minuten lang jeden
+    Faktencheck, auch `pruefe` (0.5.1 Nr. 13)."""
     prompt = f"{ANWEISUNG}\n\nNotiz A: {_kurz(a)}\nNotiz B: {_kurz(b)}\n\nAntwort:"
     last = {
         "model": MODELL,
@@ -256,18 +379,36 @@ def urteil(a: str, b: str, frist: float = FRAGE_FRIST):
         antwort = _post("/v1/chat/completions", last, frist)
         roh = antwort["choices"][0]["message"]["content"]
     except Exception as fehler:
-        _sperren(_sperrdauer(fehler))
+        grund = _grund(fehler)
+        _merken(grund)
+        if not (gekuerzt and grund[0] == "zeit"):
+            _sperren(_sperrdauer(fehler))
         return None
     # `content: null` ist eine gueltige Antwort und kein Geraetefehler - ein
     # Denkmodell verbraucht die 16 Token schon im Denken. Ohne diese Zeile
     # flog der TypeError an `urteile()` vorbei und nahm die schon erhaltenen
     # Urteile der uebrigen Paare mit.
     if not isinstance(roh, str):
+        _merken(("leer", None))
         return None
-    s = _THINK.sub("", roh).strip().upper().replace("Ä", "AE")
-    for wort in URTEILE:
-        if wort in s:
-            return wort
+    s = _THINK.sub("", roh)
+    if "<think>" in s.lower():
+        # Offener Denkblock: die 16 Token reichten nicht bis zur Antwort. Was
+        # dasteht, ist Ueberlegung ("ob hier ein Widerspruch oder ..."), kein Urteil.
+        _merken(("denken", None))
+        return None
+    # Nur das erste Wort zaehlt (ein vorangestelltes "Antwort:" uebersprungen,
+    # der Prompt endet darauf). Bis 0.5.0 genuegte das Wort irgendwo, WIDERSPRUCH
+    # zuerst gesucht: "Kein Widerspruch, sondern Fortschritt" war ein Alarm, und
+    # weil er in beiden Richtungen gleich ausfiel, bestand er die Probe von
+    # pruefe (0.5.1 Nr. 12).
+    woerter = re.findall(r"[A-Z]+", s.upper().replace("Ä", "AE"))
+    if woerter[:1] in (["ANTWORT"], ["ANSWER"]):
+        woerter = woerter[1:]
+    if woerter and woerter[0] in URTEILE:
+        _merken(None)
+        return woerter[0]
+    _merken(("wort", None))
     return None
 
 
@@ -287,7 +428,8 @@ def urteile(paare, budget: float = BUDGET) -> list:
         rest = ende - time.monotonic()
         if rest <= 1.0:
             break
-        ergebnis[i] = urteil(a, b, frist=min(FRAGE_FRIST, rest))
+        frist = min(FRAGE_FRIST, rest)
+        ergebnis[i] = urteil(a, b, frist=frist, gekuerzt=frist < FRAGE_FRIST)
         if time.monotonic() < _sperre_bis:
             # urteil() hat gesperrt, das Board ist weggebrochen. Nicht noch
             # einmal in die volle Frist laufen - der Rest bleibt None.
@@ -305,8 +447,23 @@ def zustand() -> str:
         return "not set up (MEMORY_FC_MODEL missing)" if en else "nicht eingerichtet (MEMORY_FC_MODELL nicht gesetzt)"
     if AUS:
         return "switched off (MEMORY_FC_OFF)" if en else "abgeschaltet (MEMORY_FC_AUS)"
+    return _zustand(en) + "".join(
+        (f"; {name}={wert!r} is not a number, using {vorgabe}" if en
+         else f"; {name}={wert!r} ist keine Zahl, {vorgabe} genommen")
+        for name, wert, vorgabe in _ZAHLFEHLER)
+
+
+def _zustand(en: bool) -> str:
+    grund = ""
+    if _letzter_grund:
+        art, code = _letzter_grund
+        grund = f"HTTP {code}" if art == "http" else _GRUENDE[art][1 if en else 0]
     rest = _sperre_bis - time.monotonic()
     if rest > 0:
-        return (f"blocked for {rest:.0f}s (last attempt failed)" if en
-                else f"gesperrt, noch {rest:.0f}s (letzter Versuch fehlgeschlagen)")
+        nach = f": {grund}" if grund else ""
+        return (f"blocked for {rest:.0f}s (last attempt failed{nach})" if en
+                else f"gesperrt, noch {rest:.0f}s (letzter Versuch fehlgeschlagen{nach})")
+    if grund:
+        return (f"ready at {URL}, but last answer unusable: {grund}" if en
+                else f"bereit an {URL}, aber letzte Antwort unbrauchbar: {grund}")
     return f"ready at {URL}" if en else f"bereit an {URL}"

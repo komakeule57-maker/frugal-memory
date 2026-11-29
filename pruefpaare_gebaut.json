@@ -3,6 +3,7 @@
     "warum": "Am 2026-09-14 zuerst als WIDERSPRUCH eingetragen, nach dem ersten Lauf berichtigt: #1101 sagt 'Ab 2026-09-10 nur noch ueber die Werkzeuge' und kuendigt damit eine Aenderung an; #1044 beschreibt den Stand davor. Beide waren zu ihrer Zeit richtig. Dass #1044 danach noch als lebende Anweisung im Bestand stand, ist ein Pflegefehler und keine logische Unvereinbarkeit - das Modell soll hier die Relation beurteilen, nicht die Kuration.",
     "a_id": 1044,
     "b_id": 1101,
+    "b_enthaelt": "2026-09-10",
     "soll": "FORTSCHRITT"
   },
   {
@@ -45,18 +46,21 @@
     "warum": "Echter Widerspruch aus dem Bestand: #1169 nimmt die Darstellung aus #1168 als damals schon falsch zurueck ('die \"Crew winkt ihn liebevoll weg\"-Framing war falsch'). Kein Zeitverlauf, eine Ruecknahme.",
     "a_id": 1168,
     "b_id": 1169,
+    "b_enthaelt": "Framing war falsch",
     "soll": "WIDERSPRUCH"
   },
   {
     "warum": "Gegenprobe zur Korrekturheuristik: enthaelt 'widerlegt', ist aber Fortschritt. #1181 stellt zwei Lesarten auf und sagt ausdruecklich 'Segment 6 entscheidet, vorher nichts am Plan aendern'; #1332 berichtet den Ausgang. Widerlegt wurde eine Hypothese durch eine Messung, nicht eine Behauptung zurueckgenommen.",
     "a_id": 1181,
     "b_id": 1332,
+    "b_enthaelt": "widerlegt",
     "soll": "FORTSCHRITT"
   },
   {
     "warum": "Zweite Gegenprobe: enthaelt 'Revidiert', ist aber Fortschritt. #1272 sagt ausdruecklich 'MIT DER AKTUELLEN QUANTISIERUNGSKONFIGURATION nicht einsatzreif'; #1298 aendert genau diese Konfiguration (layer_configs U16). Die Bedingung steht im alten Text, also waren beide zu ihrer Zeit richtig.",
     "a_id": 1272,
     "b_id": 1298,
+    "b_enthaelt": "revidiert",
     "soll": "FORTSCHRITT"
   }
 ]

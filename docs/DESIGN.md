@@ -35,7 +35,10 @@ deleted, only muted — the same pattern as with outdated entries. **But not
 silently:** `recall` reports in its header how many chronicle entries it
 held back. Silently hiding them would be worse than the noise — with
 three mediocre hits you'd otherwise never notice that the good one is
-sitting in the chronicle.
+sitting in the chronicle. The count takes the same road as the search
+(a question with punctuation is counted as a question, hand-written
+syntax only on content and tags), but only the all-terms stage: it errs
+low rather than raise a false alarm.
 
 **Exactly one kind per entry.** That's inconvenient, and that's the point:
 it puts pressure, at write time, to separate the chronicle paragraph from
@@ -136,10 +139,105 @@ the way to get rid of a misspelling: retire the entry, then re-sync.
 - **`stem`** — rule-based stemmer (Snowball German, condensed). Strips the
   participle `ge-` prefix and the usual endings. `gesperrt` and `sperrte`
   both fall to `sperrt`. The result doesn't have to be a real word, it
-  only has to collide.
+  only has to collide. The `ge-` prefix only falls from 7 letters on, so
+  `Gesetz` and `Gesetze` still don't meet; indexing both readings (with and
+  without the prefix) equated `Geste` with `gestern` and `Gerät` with
+  `geraten` in the counter-check, so it stays as it is. Since 0.5.1 the
+  stemmer runs **before** the umlaut spelling is folded (see Database):
+  folding first ate the `e` of an ending, `Steuern` became `steurn` and
+  `issues` became `issus`, so they no longer met `Steuer` and `issue`.
+  In German a written "ue" is read both ways, as umlaut (`Schluessel`) and
+  as letters (`neuen`), and the entry stands under both stems; "ae" and
+  "oe" are folded first, as before (read as letters, `noetige` fell to
+  `not`). Words are split at underscores like the FTS5 tokenizer does, so
+  `retries_exhausted_hook` is three stems. The English stemmer also folds
+  acronym plurals (`APIs` → `api`), keeps the silent e of short stems
+  (`tuned` → `tune`, which also keeps `noted` apart from `not`) and takes
+  `implementation` down to the stem of `implement`. Still apart:
+  `migrate`/`migration`, `embed`/`embedded`, `control`/`controlled`.
+  German derivations (0.5.1): `abhängig` fell to `abhang`, `Abhängigkeit`
+  to `abhangig`, and the two did not meet; neither did `bestätigen`
+  (`bestat`) and `Bestätigung` (`bestatig`). A word on `-ig` or `-lich`
+  keeps its stem and gets up to two more. One it shares with its noun on
+  `-keit` and with nothing else: `abhangigkeit`, under which the noun
+  stands as well, next to its old stem. The other is the word with its
+  syllable (`bestatig`), the stem of the noun on `-ung`, and only a form
+  on `-en` gets it, the one that can be a verb: `bestätigen` meets
+  `Bestätigung`, `veröffentlichen` meets `Veröffentlichung`. A first
+  version gave that stem to every form, and then `billig` found
+  `Billigung`, `kundig` found `Kündigung`, `steinig` found `Steinigung`
+  and `fertig` found `Fertigung`: derivations by form, different words
+  today. An independent check found the first three among 20 pairs of its
+  own; of 30 pairs then chosen against the rule 22 newly met, now 3 do.
+  Stripping the noun's `-ig` as well, the way Snowball does, joined
+  adjective and noun too, but handed the noun every false friend its
+  adjective already has: `Abhängigkeit` met `Abhang`, `Zuständigkeit` met
+  `Zustand`, `Häufigkeit` met `Haufen` (14 false hits among 27 pairs
+  chosen against it, none this way).
+  **Limits that remain**, none of which can be lifted without parts of
+  speech. `billigen` is the verb and also the inflected adjective, so
+  "den billigen Wein" still meets `Billigung`; with umlauts folded the
+  same holds for `kundigen`/`Kündigung` and `massigen`/`Mäßigung` (4 new
+  false hits among 33 pairs chosen against exactly this, every one an
+  adjective on `-en`). Folding also reaches the own `-keit` stem: `massig`
+  (bulky) falls together with `mäßig`, carries its stem `massigkeit` and
+  so meets `Mäßigkeit` in every form, not only on `-en`.
+  `-er` and `-e` do not count as verb forms; that
+  keeps `billiger` and `billige` out, and with them `Verteidiger`, who
+  does not meet `Verteidigung`, and "ich bestätige", which does not meet
+  `Bestätigung`. Where the noun on `-keit` is itself a
+  different word no stem helps: `fertig` meets `Fertigkeit`. And a prefix
+  on one side only keeps the two apart, as before
+  (`deutlich`/`Verdeutlichung`).
+  `sicher` no longer falls to `sich`, which made the question for it hit
+  every `sich`: after exactly that stem the `er` belongs to the word, so
+  `sicher`, `sichere`, `sichern`, `Sicherheit` and `Sicherung` are one
+  stem. It is the only such exception on purpose; a list of function
+  words has side effects (`andere` would stay `ander` and meet
+  `Änderung`). It holds for the word alone: with a prefix the `er` falls
+  as before, and `unsicher` does not meet `Unsicherheit`, nor
+  `versichern` `Versicherung`.
 - **`zerlege`** (split) — splits long words against the dataset's own
   vocabulary, accounting for linking sounds. `Fusionskatalysator` ->
   `fusion` + `katalysator`. **What's already stored is the dictionary.**
+  A part has 5 to 20 letters (counted in the "ae" spelling). Through 0.5.0
+  the upper bound was 12, which kept exactly the long technical words out:
+  `Schnittstelle`, `Konfiguration`, `Geschwindigkeit` were found in no
+  compound. Where the bound sits matters little (16: 169 new connections
+  on the measured dataset, 20: 178, none: 180). The longest known first
+  part wins, so with long words in the dictionary `Bestätigungstaste`
+  would read `bestaetigungs` + `taste` and lose `bestaetigung`. A word
+  whose split contains a long part therefore keeps the split with parts
+  up to 12 letters as well; nothing that was found before is lost.
+  **Limits that remain:** a first part that is itself in the dictionary
+  with its linking letter hides the base form. `quantisierungs` got there
+  from a hyphenated `Quantisierungs-Fehler`, so `Quantisierungsfehler`
+  splits into `quantisierungs` + `fehler` and `Quantisierung` does not
+  find it. That holds for short parts just the same (843 of 3,913 first
+  parts in the dataset) and is not changed here. A part under 5 letters
+  (`Baum`, `Wert`, `Ton`) is never split off, so `Abhängigkeitsbaum` stays
+  whole. And a cut-off word in the dictionary (`Verbindungsfehl-` at a
+  line break) is taken as a first part like any other. A long known word
+  can also reach across the real boundary: with `Ertrag` and
+  `Wertschätzung` in the dictionary, `Ertragswertschätzung` splits into
+  `ertrag` + `wertschaetzung` instead of `Ertragswert` + `schätzung`, and
+  `Wertschätzung` finds it. That is an ambiguity of the split itself, not
+  of the length bound, and it stays.
+
+  **Known gap: an inflected last part.** The last part has to be in the
+  dictionary letter for letter, so `Reaktorkatalysatoren` stays whole as
+  long as `Katalysatoren` stands nowhere on its own, and `Katalysator`
+  does not find it. A rule for this (a known word of at least 7 letters
+  plus `n`, `e`, `s`, `en` or `es`, the ending checked against the
+  word's own ending) was tried in 0.5.1 and dropped before the release:
+  it joined 31 of 41 pairs that should meet, but also 18 of 31 that must
+  stay apart (allowed: 10 %). Without parts of speech a known word plus
+  an ending is too often a different word: every noun on `-e` plus `n`
+  is also a verb (`Stütze`/`unterstützen`, `Scheide`/`unterscheiden`),
+  a participle plus `-e` is a noun (`abgeordnet`/`Bundestagsabgeordnete`),
+  `Dividend` plus `-e` is another noun, and even a noun whose plural is
+  `-en` can be a verb with it (`Wirtschaft`/`herunterwirtschaften`). See
+  MEASUREMENTS.md.
 - **`kandidaten`** (candidates) — says which substrings `zerlege` could
   even look up for a given text. This lets the dictionary be fetched
   selectively instead of read whole; the cost scales with the entry, not
@@ -152,7 +250,10 @@ in the FTS5 tokenizer's rendering, i.e. **without umlauts**, while
 `zerlege` looks things up with umlauts. 634 German words were unreachable
 because of this: `bildschirmflaeche` (with "ae" as an umlaut spelling)
 didn't split, because `flaeche` was only in the dictionary without
-diacritics.
+diacritics. Since 0.5.1 the dictionary and the splitting both use the long
+spelling (`fläche` → `flaeche`), so a compound written with "ae" also
+splits when its part only occurs with the umlaut. Not the folded spelling:
+that would merge `Kamera|einstellung` into `kamerainstellung`.
 
 Both are stored in two columns of the entry (`stems`, `teile`), computed on
 save; the triggers copy them into the index, and the search uses them as
@@ -160,13 +261,18 @@ its fourth stage.
 
 **Cold start:** splitting needs a filled memory. In a fresh database, the
 word-part search finds nothing, because the individual pieces don't occur
-anywhere yet. This improves as the dataset grows and needs no index
-rebuild.
+anywhere yet. This improves as the dataset grows, but only for entries
+saved later: `teile` is computed once, against the dictionary of that
+moment. A compound stored before its parts stays unsplit until
+`frugal-memory-nachziehen` recomputes the column.
 
 
 ## Database
 
-One SQLite file: `MEMORY_DB` if set, otherwise
+One SQLite file (SQLite 3.31 or newer for generated columns; 3.35 or newer
+to rebuild an older file, which needs `DROP COLUMN`):
+`MEMORY_DB` if set (an absolute path; a relative one resolves against the
+client's working folder and draws a warning), otherwise
 `$XDG_DATA_HOME/frugal-memory/memory.db` (usually
 `~/.local/share/frugal-memory/memory.db`) for a pip install, and
 `memory.db` next to the script for a checkout. Since **schema version 5** (2026-09-15),
@@ -174,9 +280,35 @@ One SQLite file: `MEMORY_DB` if set, otherwise
 Since **schema version 6** (2026-10-18) the index reads `ncontent`/`ntags`
 instead of `content`/`tags`: the same text in one spelling (ä/ae → a,
 ö/oe → o, ü/ue → u, ß → ss), so "Blättern" and "Blaettern" are one term.
-They are generated columns — SQLite computes them, so no write path can
-forget them. `stems`/`teile` and every query go through the same folding
-(`_einheitlich`, its SQL twin `_einheit_sql`); a test holds the two equal.
+The ae/oe/ue part applies to German only (since 0.5.1): in English it
+only produced collisions, "AES" became "as" and "does" became "dos"; there
+only ä, ö, ü and ß are folded. They are generated columns — SQLite computes
+them, so no write path can forget them. `stems`/`teile` and every query go
+through the same folding (`_einheitlich`, its SQL twin `_einheit_sql`),
+applied to the finished stem; a test holds the two equal.
+
+**One Unicode spelling (0.5.1).** Text from macOS file names and from some
+PDFs writes "ä" as "a" plus a combining mark (NFD). The word pattern split
+there: "Blätter" became the stems `bla tter`, and neither "Blatt" nor the
+same word typed decomposed found the entry. Everything is now composed
+(NFC) before it is stored, stemmed, split or asked: every string argument
+of every tool (`_kanonische_eingabe`), the import, and inside
+`morphologie.py` each function that reads text. The stored text itself is
+composed too, not just the derived columns, because `ncontent` is computed
+in SQL and SQL cannot compose: "Müesli" folds to `musli` composed and
+stayed `muesli` decomposed, "ệ" keeps its accents composed and lost them
+decomposed, Hangul and Cyrillic "й" differed outright. So leaving the text
+alone would have kept the exact stage different. Entries stored decomposed
+by older code are rewritten in the rebuild to schema 7
+(`_kanonisch_nachtragen`, also run by `frugal-memory-nachziehen` for rows
+written by hand), to a text that is canonically equivalent, i.e. the same
+for the reader. Only composition, no exchange: a character that NFC would
+replace by a *different* one stays as written (the angle bracket U+2329
+would become the wide CJK bracket, a Japanese name variant the unified
+ideograph, the ohm sign an omega). Neither NFC nor NFD text contains
+those, so the goal does not need them. No compatibility folding either:
+"²" is not "2", the ligature "ﬁ" is not "fi". The lab notebook keeps its
+text as typed; only its stem search composes.
 
 ```sql
 CREATE TABLE eintrag (
@@ -214,6 +346,21 @@ CREATE TABLE schema        (schluessel TEXT PRIMARY KEY, wert TEXT)
 `nachfrage` holds the feedback loop's search→fetch pairs (see below);
 `schema` holds the version (`stand`), the spelling the index was built
 with (`einheit`) and the stemmer language (`sprache`).
+
+**Timestamps are UTC** in the memory and the archive (`ts`, `art_am`,
+`veraltet.am`, `marken.seit`, `nachfrage.seit`: SQLite's
+`datetime('now')`), and they are shown as stored, without a zone. Around
+midnight local time an entry can therefore carry the date of the day
+before (or after, west of Greenwich). The lab notebook writes **local
+time** instead. This stays as it is: converting at display time would
+move every day-precise stamp from the markdown import (`00:00:00`) to
+another day.
+
+A new file is created with mode 0600 and a new folder with 0700; SQLite
+gives `-wal` and `-shm` the mode of the file. Existing files and folders
+keep whatever permissions they have. On Windows the mode bits are not
+enforced: the file inherits the ACL of its folder, so a `MEMORY_DB` in a
+folder others can read is readable by them too.
 
 ### Why It Was Different Through Schema Version 4 — and What the Rebuild Brought
 
@@ -289,6 +436,13 @@ frugal-memory-nachziehen [--dry-run]         # pip install
 .venv/bin/python nachziehen.py [--dry-run]   # checkout
 ```
 
+`--archive` points it at the literature archive. Its output follows the
+server's language, like every message. If there is no file at the path,
+it stops with exit code 2 and creates nothing, `--dry-run` included: a
+mistyped `MEMORY_DB` used to get an empty new database and "Written.".
+`--dry-run` also leaves the journal mode alone; until 0.5.1 it switched a
+file to WAL for good while reporting "nothing written".
+
 **No write in the connection path.** The server opens the database per
 tool call. If anything writes there, **every** call pays an fsync for it:
 during the rebuild, first an `INSERT OR IGNORE` into the kind vocabulary,
@@ -309,16 +463,25 @@ carried-along length would be derived data and would drift apart on the
 next intervention. Where the chains come from is covered under
 [What the Import Broke](IMPORT.md#what-the-import-broke).
 
-**The setup carries a version number** (`schema.stand`, currently 6).
+**The setup carries a version number** (`schema.stand`, currently 7).
 Without it, no migration would notice it's due. The move from 4 to 5 runs
 by itself on first connect (`_umzug_auf_5`), takes 128 ms, and leaves
 behind a file that's roughly twice as big until the next `VACUUM` — the
 discarded pages are still in there. The move from 5 to 6 (`_index_umbauen`)
 is triggered not by the number but by `schema.einheit`, the spelling the
 index was built with: if it differs from the current one — on the way from
-5 to 6, or when the `UMSCHRIFT` switch is flipped — index and triggers are
-dropped, the generated columns recreated, `stems`/`teile` recomputed in
-the new spelling, and the index rebuilt from `eintrag`. **Stages before 4 are gone**: there's
+5 to 6, from 6 to 7, when the `UMSCHRIFT` switch is flipped or the
+language is switched, and for a file that an unreleased 0.5.1 state
+already brought to 7 with `umschrift2` (0.5.1 writes `umschrift3`) — index and triggers are dropped, the generated
+columns recreated, the dictionary, `stems` and `teile` recomputed in the
+new spelling, and the index rebuilt from `eintrag`. The move from 6 to 7
+(0.5.1: stems before the folding, folding per language) runs the same way
+and takes 8.5 s on a 2,141-entry dataset at schema 6; other calls wait
+for it. (It took 13.6 s until the rebuild stopped copying the whole
+dictionary once per entry.) The
+number goes up all the same, so that a guest, who never rebuilds, refuses
+an old file instead of searching it with stems of the old rules, and
+0.5.0 refuses a new one. **Stages before 4 are gone**: there's
 no longer a database that needs them. An older copy gets checked out to
 schema version 4 before the rebuild, then continues from there; the
 server states this itself, rather than silently touching it.
@@ -394,7 +557,9 @@ The loop tolerates roughly 10 % wrong pairs and is worse than no loop at
    written in explicit FTS5 syntax, and everything in guest mode, neither
    collect nor fire.
 2. **A shared content word** between question and entry, or nothing is
-   stored. A `show` that merely looks something else up after a search is a
+   stored. It is checked as a string, not as a word, so compounds count
+   ("server" in "Hafenserver") and so do accidents ("rate" in "separate").
+   A `show` that merely looks something else up after a search is a
    change of subject, not an answer.
 3. **Visibility.** The header says `(+ schon einmal so gesucht)` when the
    loop fired. A ranking that depends on earlier sessions is otherwise

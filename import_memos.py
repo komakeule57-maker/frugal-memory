@@ -30,7 +30,10 @@ from pathlib import Path
 import memory_server as ms
 
 # Claude Code legt sein Datei-Gedaechtnis unter ~/.claude/projects/<projekt>/memory
-# ab, wobei <projekt> der Arbeitsordner mit Schraegstrichen als Bindestrich ist.
+# ab, wobei <projekt> der Arbeitsordner ist, in dem jedes Zeichen ausser
+# Buchstaben und Ziffern zum Bindestrich wird (so im Programm von Claude Code,
+# 2.1.330: replace(/[^a-zA-Z0-9]/g, "-")). Bis 0.5.0 wurde nur '/' ersetzt, und
+# unter /home/u/my_project lag die Vermutung daneben (0.5.1 Nr. P1).
 # Ohne Argument wird daraus der Ordner fuer das aktuelle Verzeichnis geraten -
 # das trifft aber nur zu, wenn man IM gemeinten Projekt steht, und fast niemand
 # tut das, weil das Skript hier im Repo liegt. Der Rateschluss bleibt trotzdem
@@ -40,7 +43,7 @@ PROJEKTWURZEL = Path.home() / ".claude/projects"
 
 
 def standard_ordner() -> Path:
-    return PROJEKTWURZEL / ("-" + str(Path.cwd()).strip("/").replace("/", "-")) / "memory"
+    return PROJEKTWURZEL / re.sub(r"[^A-Za-z0-9]", "-", str(Path.cwd())) / "memory"
 
 
 def _kandidaten() -> list:
@@ -87,8 +90,15 @@ def zerteile(text: str, grenze: int = MAX_ZEICHEN) -> list:
 
 
 def zeitstempel(pfad: Path, text: str) -> str:
-    """Bevorzugt das 'modified' aus dem Frontmatter, sonst die Dateizeit."""
-    m = re.search(r"^\s*modified:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})", text, re.M)
+    """Bevorzugt das 'modified' aus dem Frontmatter, sonst die Dateizeit.
+
+    Nur aus dem Kopf, den auch rumpf() als solchen abschneidet: ein
+    eingeruecktes 'modified:' im Rumpf (ein YAML-Beispiel) wurde sonst zum
+    Datum des Eintrags - falsch, aber echt aussehend (0.5.1 H76).
+    """
+    kopf = FRONTMATTER.match(text)
+    m = kopf and _ist_frontmatter(kopf.group(1)) and re.search(
+        r"^\s*modified:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})", kopf.group(1), re.M)
     if m:
         return f"{m.group(1)} 00:00:00"
     return datetime.fromtimestamp(pfad.stat().st_mtime, timezone.utc).strftime(
@@ -96,9 +106,39 @@ def zeitstempel(pfad: Path, text: str) -> str:
     )
 
 
+# Frontmatter nur, wenn die Datei damit ANFAENGT und der Block wie YAML aussieht.
+# Bis 0.5.0 fiel alles bis zum zweiten '---' irgendwo im Text weg - eine
+# Tabellen-Trennzeile |---|---| reichte, und die Saetze davor waren still
+# verloren (0.5.1 Nr. 19). Ein Block aus Prosa zwischen zwei Linien bleibt Text:
+# lieber ein Kopf zu viel im Bestand als ein Absatz zu wenig.
+FRONTMATTER = re.compile(r"\A\s*---[ \t]*\n(.*?)^---[ \t]*$", re.S | re.M)
+# Strenger seit der zweiten Durchsicht: eine Ueberschrift ('# ...') sieht aus wie
+# ein YAML-Kommentar, eine Markdown-Liste wie eine YAML-Liste und "Hinweis: ..."
+# wie ein Feld - der ganze Block fiel still weg. Frontmatter-Schluessel sind
+# klein geschrieben (name, description, tags, modified), ein Satz faengt gross
+# an; Listenpunkte und Einrueckung zaehlen nur unter einem Schluessel. Eine
+# Raute macht den Block zu Text - auch ein echter YAML-Kommentar: lieber ein
+# Kopf zu viel im Bestand.
+YAML_SCHLUESSEL = re.compile(r"^[a-z_][\w.-]*\s*:(\s|$)")
+YAML_FORTSETZUNG = re.compile(r"^(\s|- )")
+
+
+def _ist_frontmatter(block: str) -> bool:
+    schluessel = False
+    for zeile in (z for z in block.splitlines() if z.strip()):
+        if YAML_SCHLUESSEL.match(zeile):
+            schluessel = True
+        elif not (schluessel and YAML_FORTSETZUNG.match(zeile)):
+            return False
+    return True
+
+
 def rumpf(text: str) -> str:
-    teile = text.split("---", 2)
-    return (teile[2] if len(teile) >= 3 else text).strip()
+    m = FRONTMATTER.match(text)
+    if m and _ist_frontmatter(m.group(1)):
+        return text[m.end():].strip()
+    return text.strip()
+
 
 
 HILFE = """usage: frugal-memory-import [folder] [--dry-run] [--with-index]
@@ -123,6 +163,15 @@ def main() -> int:
               file=sys.stderr)
         return 2
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    # Jeder weitere Ordner fiel still weg, und der Lauf endete mit 0 - man
+    # glaubte beide importiert (0.5.1 H66). Abgewiesen statt nacheinander
+    # importiert: ein halber Import mit Fehler im zweiten Ordner waere schwerer
+    # zu durchschauen als keiner.
+    if len(args) > 1:
+        print(ms._t("frugal-memory-import: nur ein Ordner auf einmal, nicht {n} ({ordner}) - "
+                    "nichts importiert.", n=len(args), ordner=", ".join(args)) + f"\n\n{HILFE}",
+              file=sys.stderr)
+        return 2
     gewollt = {SCHALTER[a] for a in sys.argv[1:] if a in SCHALTER}
     trocken = "trocken" in gewollt
     mit_index = "mit_index" in gewollt
@@ -146,25 +195,75 @@ def main() -> int:
         return 1
 
     dateien = sorted(p for p in ordner.glob("*.md") if p.name != INDEX)
-    if mit_index and (ordner / INDEX).exists():
+    # Nur der Name genau so: auf APFS und NTFS ist (ordner / INDEX).exists()
+    # auch fuer eine memory.md wahr, die oben schon als Memo gelistet ist.
+    if mit_index and any(p.name == INDEX for p in ordner.iterdir()):
         dateien.append(ordner / INDEX)
     if not dateien:
         print(f"Keine *.md in {ordner} (ausser {INDEX})")
         return 1
 
-    conn = ms._connect()
+    # Der Probelauf auf einem frischen Pfad legte die Datei an und schrieb ihr
+    # die Sprache der Shell fest - ein Server in der anderen Sprache wies die
+    # leere Datei danach ab (0.5.1 Nr. 28). Ohne Datei ist nichts bekannt.
+    ohne_datei = trocken and not ms.DB_PATH.exists()
+    # Auf einer aelteren Datei baute _connect() sie um und schrieb den neuen Stand
+    # fest - schon der Probelauf sperrte damit alle Server mit altem Code aus
+    # (zweite Durchsicht). Er liest sie deshalb nur und sagt, was der echte Lauf
+    # taete. Neuere Dateien weist _connect() ohne Umbau ab, wie im echten Lauf.
+    stand = None if ohne_datei or not trocken else (ms._stand_der_datei(ms.DB_PATH) or (None,))[0]
+    alt_lesend = stand is not None and stand < ms.SCHEMA_STAND
+    # Eine Ablehnung (fremde Datei, Archiv, Sprache) als Meldung wie in
+    # nachziehen, nicht als Traceback (Durchsicht von H1/H2).
+    try:
+        if alt_lesend:
+            gespeichert = ms._sprache_der_datei(ms.DB_PATH)
+            if gespeichert not in (None, ms.morphologie.SPRACHE):
+                raise ms.Abgelehnt(ms._sprachfehler(gespeichert))
+            try:
+                conn = ms.sqlite3.connect(ms._uri_lesend(ms.DB_PATH), uri=True,
+                                          timeout=ms.SPERRFRIST)
+            except ms.sqlite3.Error as fehler:
+                raise ms._nicht_zu_oeffnen(fehler) from fehler
+        else:
+            conn = None if ohne_datei else ms._connect()
+    except ms.Abgelehnt as fehler:
+        print(fehler, file=sys.stderr)
+        return 2
     try:
         # Vorhandenes einmal normalisiert einlesen. Ein exakter Vergleich
         # uebersieht Stuecke, die sich nur in der Einrueckung unterscheiden -
         # genau so sind am 2026-09-10 35 Doppler entstanden.
-        bekannt = {
+        tabelle = None if ohne_datei else next(
+            (t for t in ("eintrag", "mem") if ms._gibt_es(conn, t)), None)
+        bekannt = set() if tabelle is None else {
             re.sub(r"\s+", " ", r[0]).strip()
-            for r in conn.execute("SELECT content FROM eintrag")
+            for r in conn.execute(f"SELECT content FROM {tabelle}")
         }
-        neu = uebersprungen = 0
-        neue_ids = []
+        neu = uebersprungen = kurz = 0
+        kein_utf8 = []
+        # Je zerschnittenem Absatz die Ids seiner Stuecke. Nur sie koennen eine
+        # Kette sein: zwei Absaetze, die der Autor getrennt hat, band die
+        # Vermutung sonst zusammen, wenn der erste offen endete und der
+        # zweite klein anfing ("npm ...", 0.5.1 H38).
+        zerschnitten = []
         for pfad in dateien:
-            text = pfad.read_text()
+            # Memos und Notizen sind UTF-8, die Systemkodierung (Windows: cp1252)
+            # machte Umlaute zu Zeichensalat oder brach ab (0.5.1 Nr. 20). Wer
+            # nicht UTF-8 ist, wird nicht umgedeutet, sondern genannt. -sig, weil
+            # Windows-Editoren gern eine Byte-Order-Mark voranstellen, die sonst
+            # das Frontmatter verdeckt.
+            try:
+                text = pfad.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError as exc:
+                kein_utf8.append(pfad)
+                print(ms._t("Uebersprungen, kein UTF-8: {pfad} (Byte {pos}). Als UTF-8 "
+                            "speichern und erneut importieren.", pfad=pfad, pos=exc.start),
+                      file=sys.stderr)
+                continue
+            # Wie remember: zusammengesetzt speichern. Gerade Memos vom Mac
+            # kommen zerlegt, der Dateiname (die Marke) dort immer (0.5.1 H22).
+            text = ms.kanonisch(text)
             ts = zeitstempel(pfad, text)
             ist_index = pfad.name == INDEX
             if ist_index:
@@ -177,13 +276,25 @@ def main() -> int:
                 # Marke: bei Memo-Dateien der Dateiname, beim Index das Ziel des
                 # Verweises ("- [Titel](slug.md) — ...") - sonst traegt der halbe
                 # Bestand "index" und man sieht Treffern nicht an, worum es geht.
-                marke = pfad.stem
+                marke = ms.kanonisch(pfad.stem)
                 if ist_index:
                     m = re.search(r"\]\((.+?)\.md\)", stueck)
                     marke = m.group(1) if m else "index"
-                for absatz in zerteile(stueck.strip()):
+                geteilt = zerteile(stueck.strip())
+                eigene = []
+                if len(geteilt) > 1:
+                    zerschnitten.append(eigene)
+                for absatz in geteilt:
                     absatz = absatz.strip()
-                    if len(absatz) < MIN_ZEICHEN:
+                    # Die Grenze gilt fuer eigenstaendige Absaetze. Das kurze
+                    # Ende eines zerschnittenen ist ein ganzer Satz und fiel bis
+                    # 0.5.0 still weg (0.5.1 Nr. 10). Angehaengt wird es nicht:
+                    # das veraenderte Vorstueck kaeme beim naechsten Lauf als
+                    # Doppel neben das schon importierte.
+                    if not absatz:
+                        continue
+                    if len(absatz) < MIN_ZEICHEN and len(geteilt) == 1:
+                        kurz += 1
                         continue
                     schluessel = re.sub(r"\s+", " ", absatz).strip()
                     if schluessel in bekannt:
@@ -198,7 +309,7 @@ def main() -> int:
                     # mitfuehren. Bis 2026-10-19 rechnete der Import selbst
                     # und liess die Umschrift-Faltung und beide Verzeichnisse aus.
                     stems, teile = ms._ableitungen(conn, absatz, marke)
-                    neue_ids.append(conn.execute(
+                    eigene.append(conn.execute(
                         "INSERT INTO eintrag (content, tags, ts, stems, teile)"
                         " VALUES (?,?,?,?,?)",
                         (absatz, marke, ts, stems, teile),
@@ -208,20 +319,38 @@ def main() -> int:
                     neu += 1
         if not trocken:
             # Zerschnittene Memos als Kette vermerken - nur unter dem, was
-            # dieser Lauf eingelesen hat. Der Import ist der einzige Ort, an
-            # dem Ketten entstehen.
-            ms._ketten_nachtragen(conn, neue_ids)
+            # dieser Lauf eingelesen hat, und je Absatz fuer sich. Der Import
+            # ist der einzige Ort, an dem Ketten entstehen.
+            for eigene in zerschnitten:
+                if len(eigene) > 1:
+                    ms._ketten_nachtragen(conn, eigene)
             conn.commit()
-        gesamt = conn.execute("SELECT count(*) FROM eintrag").fetchone()[0]
+        gesamt = 0 if tabelle is None else conn.execute(
+            f"SELECT count(*) FROM {tabelle}").fetchone()[0]
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
-    vorsatz = "Wuerde uebernehmen" if trocken else "Uebernommen"
-    print(
-        f"{vorsatz}: {neu} Absaetze aus {len(dateien)} Dateien "
-        f"({uebersprungen} schon vorhanden). Bestand jetzt: {gesamt}"
-    )
-    print(f"Datenbank: {ms.DB_PATH} ({ms.DB_PATH.stat().st_size / 1024:.0f} KB)")
+    zahlen = dict(neu=neu, dateien=len(dateien) - len(kein_utf8), vorhanden=uebersprungen,
+                  gesamt=gesamt)
+    print(ms._t("Wuerde uebernehmen: {neu} Absaetze aus {dateien} Dateien ({vorhanden} schon "
+                "vorhanden). Bestand jetzt: {gesamt}", **zahlen) if trocken else
+          ms._t("Uebernommen: {neu} Absaetze aus {dateien} Dateien ({vorhanden} schon "
+                "vorhanden). Bestand jetzt: {gesamt}", **zahlen))
+    if kurz:
+        print(ms._t("Weggelassen, weil kuerzer als {min} Zeichen: {n} Absaetze.",
+                    min=MIN_ZEICHEN, n=kurz))
+    if kein_utf8:
+        print(ms._t("Nicht gelesen, kein UTF-8: {n} Dateien (siehe oben).", n=len(kein_utf8)))
+    if alt_lesend:
+        print(ms._t("Datenbank steht auf Schemastand {stand}. Der echte Import hebt sie auf "
+                    "{soll} - danach lehnen Server mit aelterem Code (0.5.0: bis 6) sie ab.",
+                    stand=stand, soll=ms.SCHEMA_STAND))
+    if ohne_datei:
+        print(ms._t("Datenbank: {pfad} (noch nicht angelegt)", pfad=ms.DB_PATH))
+    else:
+        print(ms._t("Datenbank: {pfad} ({kb} KB)", pfad=ms.DB_PATH,
+                    kb=f"{ms.DB_PATH.stat().st_size / 1024:.0f}"))
     return 0
 
 

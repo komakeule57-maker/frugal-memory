@@ -9,7 +9,10 @@ Counterpart to `consolidate`: that one finds groups by word overlap,
 `check` says whether a **contradiction** or just a **newer state of
 affairs** is behind it. Each pair is asked in **both directions**
 (rationale below), so it costs two requests and roughly 10 s. Hence the
-cap of 5 pairs asked per call.
+cap of 5 pairs asked per call. The pairs left over are counted in one
+line that names the next one to ask, and identical pairs beyond five are
+counted too — up to 0.5.0 each of the n·(n−1)/2 pairs got its own line,
+21,000 characters for 30 ids.
 
 Any **OpenAI-compatible** endpoint works — a model on your own machine
 (llama.cpp, Ollama, vLLM), a box on your LAN, or a cloud provider:
@@ -40,6 +43,14 @@ silence.
 > private notes to a third party — a reasonable trade for some, the wrong
 > one for others, which is why nothing is preconfigured and you have to
 > say so explicitly.
+>
+> **Proxies and redirects.** For an address on this machine (`localhost`,
+> `127.0.0.1`, `::1`) the module ignores `http_proxy`/`https_proxy`; up to
+> 0.5.0 it sent excerpts and key to the proxy unless `no_proxy` was set.
+> A remote address still goes through a configured proxy, as any HTTP
+> client would — there the proxy sees what you send. Redirects are never
+> followed: urllib used to carry the `Authorization` header along to the
+> new target. A redirect shows up as `HTTP 302` (or similar) in the status.
 
 > **The measured numbers below apply to the board model only.** They come
 > from Qwen3-VL-2B with exactly the German prompt in `faktencheck.py`. A
@@ -168,6 +179,14 @@ half a minute. Measured: dead IP 3.0 s on the first attempt, then 0.0 s;
 connection refused, wrong model, powered off, and module missing all cost
 0.0 s. In all cases the duplicate hint is unchanged from before.
 
+**The deadlines hold for the whole request** (since 0.5.1): name lookup,
+connecting and reading the answer together, not each socket read. An
+endpoint that trickled a byte every two seconds used to keep `remember`
+waiting as long as it liked. And when only the budget runs out — the last
+question gets whatever is left of the 25 s — that timeout no longer counts
+as a failure: a model that needs 10 s per answer on a CPU is healthy, and
+until 0.5.0 it got the 300 s cooldown, `check` included.
+
 **The cooldown isn't uniform**, it depends on the type of failure —
 decided in `_sperrdauer`, not by the measured duration, because duration
 doesn't work as a signal: a dead IP answered after 72 ms in one attempt
@@ -186,6 +205,20 @@ that's just rebooting therefore costs 15 s without notes instead of 5
 minutes — and the repeated startup attempt costs nothing, because the
 refused connection attempt is practically free at 2–3 ms.
 
+**When `check` gets no verdict, the status says why** (since 0.5.1):
+`HTTP 401`, `timeout`, `connection refused`, `answer without a verdict
+word`, `unfinished <think> block`, and so on — "blocked for 300s (last
+attempt failed: HTTP 401)", or "ready at …, but last answer unusable: …"
+when nothing was blocked. Up to 0.5.0 every such case read "endpoint
+unreachable or too slow", including an instant answer from a model that
+simply said something else.
+
+**Only the first word of the answer counts** (an echoed "Antwort:" is
+skipped), and an unclosed `<think>` block counts as no answer. Up to 0.5.0
+the three words were searched anywhere, WIDERSPRUCH first: "Kein
+Widerspruch, sondern Fortschritt" was an alarm, and since it came out the
+same in both directions it passed the two-way test of `check`.
+
 Most important side note: **a `None` means "no note", never "no
 contradiction".** Reading the absence of a note as an all-clear
 misunderstands the tool — and you'd notice at the next network outage.
@@ -197,13 +230,16 @@ Settings via the environment:
 | `MEMORY_FC_URL` | **unset — the whole module stays off** | base address of an OpenAI-compatible endpoint, with or without a trailing `/v1`. A wrong address does not announce itself; the fact check simply stays silent as it does on any failure |
 | `MEMORY_FC_MODEL` (or `MEMORY_FC_MODELL`) | **unset — the whole module stays off** | the model id to ask for. Both this and the URL are required; either one missing means the module never starts |
 | `MEMORY_FC_KEY` (or `MEMORY_FC_SCHLUESSEL`) | empty | sent as `Authorization: Bearer …` for providers that need it. Never appears in any output, not even in error messages |
-| `MEMORY_FC_OFF` (or `MEMORY_FC_AUS`) | empty | set to `1` to turn the fact check off without dropping the address |
+| `MEMORY_FC_OFF` (or `MEMORY_FC_AUS`) | empty | set to `1` to turn the fact check off without dropping the address. **Any** non-empty value turns it off, `0` and `false` included; to turn it on, leave the variable unset or empty |
 | `MEMORY_FC_PROBE` | `3.0` | seconds for the `/v1/models` pre-check. **`0` skips it entirely** — useful where the endpoint lists hundreds of ids, or one that isn't the one you ask with, in which case the model check would lock out a perfectly healthy provider. It also saves one request per call; the pre-check exists for a device that is often gone, not for a datacenter |
 | `MEMORY_FC_ZEICHEN` | `200` | note text per side; 200 is the measured sweet spot |
 | `MEMORY_FC_BUDGET` | `25` | seconds across all pairs of one `remember`; `check` ignores it and allows 25 s per direction asked |
 | `MEMORY_FC_FRIST` | `20` | seconds per single request |
 | `MEMORY_FC_SPERRE` | `300` | seconds of cooldown after an expensive failure |
 | `MEMORY_FC_SPERRE_KURZ` | `15` | seconds of cooldown when only the service is missing |
+
+A value that is not a number (`MEMORY_FC_BUDGET=25s`) falls back to the
+default; `check` names the variable in its status line.
 
 **What was measured and discarded:** including the entries' dates in the
 prompt, plus the rule "same day and incompatible statement means
@@ -238,9 +274,15 @@ invalidates it. True, but there was no way to re-collect it.
 .venv/bin/python pruefstand_fc.py --vergleich b.txt   # two prompts, paired
 ```
 
-Further options: `--db PATH` (default `memory.db` next to the script),
-`--zeichen N` (note length, default `MAXZ`), `--leicht N` / `--schwer N`
-(size of the easy and hard part of the set, default 12 each).
+**The test bench exists only in the repository** (`git clone`):
+`pruefstand_fc.py` and `pruefpaare_gebaut.json` are not part of the pip/uvx
+package. With an installed server, point `--db` at your own database, or set
+`MEMORY_DB` as for the server.
+
+Further options: `--db PATH` (default as for the server: `MEMORY_DB`, else
+`memory.db` next to the script; opened read-only, a missing file is reported,
+not created), `--zeichen N` (note length, default `MAXZ`), `--leicht N` /
+`--schwer N` (size of the easy and hard part of the set, default 12 each).
 
 **The gold labels aren't guessed after the fact, they fall out of normal
 operation.** Three sources:
@@ -249,7 +291,7 @@ operation.** Three sources:
 |---|---|---|
 | `ersetzt` | FORTSCHRITT | every `ersetzt=` relationship in `veraltet(id, durch)` — the user, at the moment of the decision, said the new one supersedes the old one |
 | — | *excluded* | the same relationships, but the new text identifies itself as a correction ("correction to", "revised", "refuted"): label unclear, drops out of the gold set and gets reported |
-| `gebaut` / `handfund` | both | `pruefpaare_gebaut.json` — by hand; `gebaut` (built) carries the text directly, `handfund` (hand-found) only the ids of a genuine pair. The hand label beats the automatic one |
+| `gebaut` / `handfund` | both | `pruefpaare_gebaut.json` — by hand; `gebaut` (built) carries the text directly, `handfund` (hand-found) only the ids of a genuine pair, plus a fingerprint (`a_enthaelt`/`b_enthaelt`, a piece of the text). A pair whose text does not match is skipped and reported: the ids belong to one particular memory. The hand label beats the automatic one |
 | `schwer` / `leicht` | *no alarm only* | high word overlap without a supersede relationship, or drawn at random, respectively |
 
 **For the harmless pairs, the gold set holds no exact label, only "must
@@ -275,7 +317,12 @@ question three times.
 the 15 by hand — the standard error thereby drops from around 13 to
 around 7 points. The draw is seeded, the same dataset gives the same set;
 as it grows, numbers stop being comparable to older ones, which is why
-every report header states n and dataset size.
+every report header states n and dataset size. **Since 0.5.1 the hard pairs
+are drawn with a fixed cap of 25 on "rare" stems** (`DECKEL_SELTEN`, the
+same as in `consolidate`) instead of n/20 — on a dataset of over 1,000
+entries that was 50 or more. The same database and seed therefore give a
+different hard set than before, and the figures above (70 pairs, 67 %
+right, 9 % false alarms) are not directly comparable with a re-run.
 
 **The first run refuted the test rig first, not the model.** The
 automation labeled supersede relationships with "correction"/"revised"/

@@ -7,15 +7,28 @@ Wie test_memory.py ohne pytest, und jeder Test bekommt eine frische
 Wegwerfdatei. Das echte Messbuch wird nie geoeffnet.
 """
 
+import atexit
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import traceback
 from pathlib import Path
 
+# Alle Wegwerfordner eines Laufs liegen unter einer Wurzel, die mit dem Prozess
+# verschwindet, auch nach gescheiterten Tests (0.5.1 T1): vorher blieben je
+# vollem Lauf rund 90 Ordner liegen, und ein tmpfs unter /tmp lief voll. TMPDIR
+# geht mit, damit auch die Unterprozesse unter der Wurzel anlegen.
+_WURZEL = tempfile.mkdtemp(prefix="mbtest-lauf-")
+atexit.register(shutil.rmtree, _WURZEL, True)
+tempfile.tempdir = os.environ["TMPDIR"] = _WURZEL
+
 os.environ["MEMORY_FC_AUS"] = "1"
 os.environ["MEMORY_NAME"] = "werkbank"   # der Name, den die Meldung zur nackten Nummer vorschlaegt
+# Die Unterprozesse oeffnen memory.db beim Start lesend; nie die des Nutzers (0.5.1 Nr. 22).
+os.environ.pop("MEMORY_TOOLS_OFF", None)
+os.environ["MEMORY_DB"] = str(Path(tempfile.mkdtemp(prefix="mbtest-import-")) / "memory.db")
 # Die Tests pruefen die deutschen Meldungen; die Vorgabe ist seit 0.3.0 Englisch.
 os.environ["MEMORY_LANG"] = "de"
 import messbuch as mb  # noqa: E402
@@ -37,6 +50,17 @@ def _db():
 
 
 # --------------------------------------------------------------------------
+def test_wegwerfordner_liegen_unter_der_laufwurzel():
+    """0.5.1 T1: jeder volle Lauf liess rund 90 Wegwerfordner im Temp-Verzeichnis
+    liegen, und ein tmpfs unter /tmp lief voll. Was hier und in den Unterprozessen
+    angelegt wird, muss unter der einen Wurzel liegen, die am Ende verschwindet."""
+    wurzel = Path(_WURZEL).resolve()
+    assert wurzel.name.startswith("mbtest-lauf-"), wurzel
+    assert Path(tempfile.gettempdir()).resolve() == wurzel
+    assert Path(os.environ["TMPDIR"]).resolve() == wurzel
+    assert wurzel in Path(tempfile.mkdtemp()).resolve().parents
+
+
 def test_kennung_braucht_projekt_und_kuerzel():
     assert mb.reihe_anlegen("LK", "f", "k").startswith("Fehler"), "ohne Projekt angenommen"
     _neu()
@@ -219,6 +243,16 @@ def test_tabelle_sortiert_nach_beginn_und_kuerzt():
     assert "begonnen 2026-10-09" in mb.reihen(kennung="kopie-v1")
 
 
+def test_kopfzeile_der_tabelle_verspricht_keine_guete():
+    """Mit Suche und Tabelle sagte die Kopfzeile "(beste zuerst), nach Beginn":
+    sortiert wird dort nach Beginn, die beste Reihe stand auch ganz unten."""
+    _neu("ton/kopie-v2")
+    kopf = mb.reihen(suche="kopie", tabelle=True).splitlines()[0]
+    assert "beste zuerst" not in kopf and "nach Beginn" in kopf, kopf
+    kopf = mb.reihen(suche="kopie").splitlines()[0]
+    assert "beste zuerst" in kopf and "nach Beginn" not in kopf, kopf
+
+
 def test_begonnen_nur_mit_nachtrag():
     aus = mb.reihe_anlegen("ton/x", "f", "k", begonnen="2026-10-09")
     assert aus.startswith("Fehler") and "nachtrag" in aus, aus
@@ -329,6 +363,166 @@ c = mb._connect(); print("DATEI", sorted({r[0] for r in c.execute("SELECT urteil
     for deutsch in ("Angelegt", "fuer ", "Reihe", "Kriterium", "laeuft", "erfuellt", "Chronik"):
         assert deutsch not in text.split("DATEI")[0], (deutsch, text)
     assert "DATEI ['erfuellt']" in text, "Urteil nicht deutsch in der Datei"
+
+
+def test_spanne_in_ersetzt_loest_alle_dazwischen_ab():
+    # 0.5.1 Nr. 17: die eigene Ausgabe "m1-m3" in ersetzt= nahm nur die Enden.
+    _neu()
+    assert "m1-m3" in mb.messwerte("LK", "a | 1\nb | 2\nc | 3")
+    aus = mb.messwerte("LK", "a | 10\nb | 20\nc | 30", ersetzt="m1-m3")
+    assert "loesen m1-m3 ab" in aus, aus
+    assert "b | 2\n" not in mb.reihen(kennung="LK") + "\n", mb.reihen(kennung="LK")
+    assert "loesen m4-m6 ab" in mb.messwerte("LK", "a | 1\nb | 2\nc | 3", ersetzt="m4-6")
+    assert "loesen m7-m9 ab" in mb.messwerte("LK", "a | 1\nb | 2\nc | 3", ersetzt="m7 bis m9")
+    assert mb.messwerte("LK", "a | 1", ersetzt="m12-m10").startswith("Fehler"), "verkehrte Spanne angenommen"
+    assert mb.messwerte("LK", "a | 1", ersetzt="m10-r12").startswith("Fehler"), "gemischte Spanne angenommen"
+    conn = _db()
+    gueltig = conn.execute("SELECT COUNT(*) FROM messwert WHERE veraltet = ''").fetchone()[0]
+    conn.close()
+    assert gueltig == 3, gueltig
+    mb.rezept("LK", "./a")
+    mb.rezept("LK", "./b")
+    mb.rezept("LK", "./c")
+    assert "loest r1-r3 ab" in mb.rezept("LK", "./d", ersetzt="r1-r3")
+
+
+def test_neuer_lauf_nach_ergebnis_setzt_reihe_wieder_auf_laeuft():
+    # 0.5.1 Nr. 18: sonst bleibt sie ausgewertet, ohne Stillstandshinweis, und verschwindet.
+    _neu("bild/w")
+    mb.rezept("w", "./lauf")
+    mb.messwerte("w", "T | 1")
+    mb.ergebnis("w", "erfuellt", "Haelt.")
+    assert "laeuft" in mb.rezept("w", "./lauf2")
+    assert "[laeuft]" in mb.reihen()
+    mb.ergebnis("w", "erfuellt", "Haelt weiter.")
+    assert "laeuft" in mb.messwerte("w", "T | 2")
+    conn = _db()
+    conn.execute("UPDATE reihe SET bewegt = '2026-01-01 10:00'")
+    conn.commit()
+    conn.close()
+    aus = mb.reihen()
+    assert "bild/w [laeuft]" in aus and "kein Eintrag - laeuft der Prozess noch?" in aus, aus
+    assert "ausgewertet -> laeuft" in mb.reihen(kennung="w"), mb.reihen(kennung="w")
+
+
+def test_baut_auf_beim_anlegen_nimmt_kuerzel():
+    # 0.5.1 Nr. 53: das Kuerzel wurde ungeprueft gespeichert und brach die Verbindung.
+    _neu("bild/GK")
+    aus = mb.reihe_anlegen("bild/NEU", "?", "x", baut_auf="GK")
+    assert "Nicht im Messbuch" not in aus, aus
+    assert "Darauf baut: bild/NEU" in mb.reihen(kennung="GK")
+    assert "Baut auf: bild/GK\n" in mb.reihen(kennung="NEU"), mb.reihen(kennung="NEU")
+    assert mb.reihe_anlegen("bild/X", "?", "x", baut_auf="gibtsnicht").startswith("Fehler")
+    # Eine alte Datei, in der das Kuerzel roh steht, laesst es wieder herausnehmen.
+    conn = _db()
+    conn.execute("UPDATE reihe SET baut_auf = 'GK, XY' WHERE kennung = 'bild/NEU'")
+    conn.commit()
+    conn.close()
+    assert "-GK" in mb.reihe_aendern("NEU", baut_auf="-GK"), mb.reihen(kennung="NEU")
+    assert "-XY" in mb.reihe_aendern("NEU", baut_auf="-XY")
+
+
+def test_nachtraeglich_geaendertes_kriterium_auch_bei_nachtrag_und_in_tabelle():
+    # 0.5.1 Nr. 54
+    mb.reihe_anlegen("ton/alt", "f?", "T >= 2,0", nachtrag="aus kriterien.txt vom 2026-10-01", begonnen="2026-10-01")
+    mb.messwerte("alt", "T | 1,7")
+    mb.reihe_aendern("alt", kriterium="T >= 1,5", grund="passt besser")
+    zeile = [z for z in mb.reihen(kennung="alt").splitlines() if z.startswith("Kriterium (")][0]
+    assert zeile.startswith("Kriterium (NACH den ersten Messwerten") and "kriterien.txt" in zeile, zeile
+    tab = mb.reihen(kennung="ton/*", tabelle=True)
+    assert "T >= 1,5 (nach Messwerten geaendert)" in tab, tab
+
+
+def test_darauf_baut_nimmt_unterstrich_woertlich():
+    # 0.5.1 Nr. 55: '_' wirkte im LIKE als Platzhalter.
+    _neu("ton/a_b")
+    _neu("ton/axb")
+    mb.reihe_anlegen("ton/c", "?", "x", baut_auf="ton/axb")
+    assert "Darauf baut" not in mb.reihen(kennung="ton/a_b")
+    assert "Darauf baut: ton/c" in mb.reihen(kennung="ton/axb")
+
+
+def test_reihe_nicht_durch_sich_selbst_abgeloest():
+    # 0.5.1 Nr. 56
+    _neu("bild/GK")
+    assert mb.reihe_aendern("GK", status="abgeloest", abgeloest_durch="GK").startswith("Fehler")
+    assert "[geplant]" in mb.reihen()
+
+
+def test_zurueckgenommene_abloesung_zeigt_keinen_pfeil():
+    # 0.5.1 Nr. 57: das Feld bleibt stehen (nichts wird geloescht), der Pfeil nicht.
+    _neu("bild/LK")
+    _neu("bild/NEU")
+    mb.reihe_aendern("NEU", status="abgeloest", abgeloest_durch="LK")
+    assert mb.reihen(kennung="NEU").startswith("bild/NEU - abgeloest -> bild/LK")
+    mb.reihe_aendern("NEU", status="laeuft", grund="doch weiter")
+    kopf = mb.reihen(kennung="NEU").splitlines()[0]
+    assert "->" not in kopf, kopf
+
+
+def test_messwert_darf_raute_mit_zahl_enthalten():
+    # 0.5.1 Nr. 58: der Wert bleibt woertlich; Groesse, Arm und Quelle werden weiter geprueft.
+    _neu()
+    assert not mb.messwerte("LK", "Platz im Ranking | #3 | arm-a | #7 | #2").startswith("Fehler")
+    assert mb.messwerte("LK", "Platz | 3 | arm #3").startswith("Fehler")
+    assert mb.messwerte("LK", "Platz #3 | 3").startswith("Fehler")
+    assert mb.messwerte("LK", "Platz | 3", quelle="Notiz #3").startswith("Fehler")
+
+
+
+def test_ueberlange_spanne_wird_vor_dem_ausrollen_abgewiesen():
+    # 0.5.1 zweite Durchsicht: "m3-m3000000" rollte drei Millionen Nummern aus,
+    # bevor die erste geprueft war - 9 s und 533 MB, mehr Nullen fuellten den Speicher.
+    import time
+    _neu()
+    mb.messwerte("LK", "a | 1\nb | 2\nc | 3")
+    beginn = time.monotonic()
+    aus = mb.messwerte("LK", "a | 9", ersetzt="m1-m3000000")
+    assert time.monotonic() - beginn < 1, "Spanne ausgerollt"
+    assert aus.startswith("Fehler") and "m1-m3000000" in aus, aus
+    assert "loesen m1-m3 ab" in mb.messwerte("LK", "a | 9\nb | 9\nc | 9", ersetzt="m1-m3")
+
+
+def test_reihe_anlegen_weist_sich_selbst_als_vorgaenger_ab():
+    # 0.5.1 zweite Durchsicht: die eigene volle Kennung fiel in den Zweig fuer
+    # fremde Verweise und wurde mit "Nicht im Messbuch" gespeichert.
+    aus = mb.reihe_anlegen("p/B", "frage", "krit", baut_auf="p/B")
+    assert aus.startswith("Fehler") and "sich selbst" in aus, aus
+    assert "p/B" not in mb.reihen()
+    aus = mb.reihe_anlegen("p/C", "frage", "krit", baut_auf="P/c")
+    assert aus.startswith("Fehler"), aus
+
+
+def test_reihen_weist_unbekannten_status_ab():
+    # 0.5.1 H62: ein Tippfehler im Status meldete "Keine Reihe gefunden", und das
+    # Messbuch sah leer aus, obwohl laufende Reihen da waren.
+    _neu()
+    aus = mb.reihen(status="lauft")
+    assert aus.startswith("Fehler") and "lauft" in aus and "laeuft" in aus, aus
+    assert "ausgewertet" in aus, aus
+    assert "bild/LK" in mb.reihen(status="geplant")
+    assert "bild/LK" in mb.reihen(status="planned")
+
+
+def test_begonnen_braucht_ein_echtes_kalenderdatum():
+    # 0.5.1 H63: nur das Muster wurde geprueft, 2026-13-45 stand danach als Beginn
+    # in der Tabelle und bestimmte die Sortierung.
+    aus = mb.reihe_anlegen("p/alt", "frage", "krit", nachtrag="ja", begonnen="2026-13-45")
+    assert aus.startswith("Fehler") and "2026-13-45" in aus, aus
+    assert "p/alt" not in mb.reihen(alle=True)
+    assert mb.reihe_anlegen("p/alt", "frage", "krit", nachtrag="ja", begonnen="2026-02-28").startswith("Angelegt")
+    aus = mb.reihe_aendern("p/alt", begonnen="2026-02-31")
+    assert aus.startswith("Fehler") and "2026-02-31" in aus, aus
+    assert "2026-02-31" not in mb.reihen(tabelle=True, alle=True)
+
+
+def test_reihe_aendern_mit_nur_leerzeichen_aendert_nichts_und_sagt_es():
+    # 0.5.1 H65: kriterium="   " ging durch die Pruefung, aenderte nichts und
+    # antwortete "bild/LK: ." - das sah nach Erfolg aus.
+    _neu()
+    for feld in ("kriterium", "notiz", "plan", "abgeloest_durch", "status", "begonnen", "baut_auf"):
+        aus = mb.reihe_aendern("LK", **{feld: "   "})
+        assert aus.startswith("Fehler") and "Nichts zu aendern" in aus, (feld, aus)
 
 
 if __name__ == "__main__":
