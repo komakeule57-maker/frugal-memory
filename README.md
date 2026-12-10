@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.komakeule57-maker/frugal-memory -->
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-komakeule57-maker-frugal-memory-a07a6cb2/badge.svg)](https://www.tensorblock.co/mcp/servers/github-komakeule57-maker-frugal-memory-a07a6cb2)
+
 [![komakeule57-maker/frugal-memory MCP server](https://glama.ai/mcp/servers/komakeule57-maker/frugal-memory/badges/score.svg)](https://glama.ai/mcp/servers/komakeule57-maker/frugal-memory)
 
 A persistent memory for AI assistants that is just a SQLite file — and
