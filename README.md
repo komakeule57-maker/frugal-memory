@@ -26,11 +26,12 @@ hundreds of matching lines
 ([details](https://github.com/komakeule57-maker/frugal-memory/blob/main/docs/MEASUREMENTS.md#server-vs-markdown-files)).
 Both compare against markdown notes. Against three other local SQLite
 memory servers (sabmemory, episoda-core-mcp, fellowgeek/mcp-memory,
-measured December 2026) retrieval quality is in the top group but not
-alone in front: on the LoCoMo benchmark sabmemory finds 1 to 2 points more
-and episoda about 2 points more within its limit of 8 hits, on a German
-test set the differences are not significant. Here a search takes 16 ms
-against 306 to 937 ms, an answer costs 2 to 15 times fewer tokens, and
+measured December 2026) retrieval quality is on par: on the LoCoMo
+benchmark the differences are under 3 % and on a German test set under 10 %,
+which counts as a tie. Only on chains of linked entries the others are about
+20 % ahead, with just 50 chains, so that is a hint and not a result. Here a
+search takes 16 ms against 306 to 937 ms, an answer costs 2 to 15 times
+fewer tokens, and
 episoda's ranking drops old entries almost entirely, which this server's
 does not. It is not the lightest: memory use, install size and start-up
 time are higher than sabmemory's or episoda's.
