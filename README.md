@@ -35,9 +35,10 @@ fewer tokens, and
 episoda's ranking drops old entries almost entirely, which this server's
 does not. It is not the lightest: memory use, install size and start-up
 time are higher than sabmemory's or episoda's.
-The gap grows as the memory does, because every answer here is capped and
-`grep` is not. All figures come from one installation, and the docs say
-where one did not hold up.
+The gap should grow as the memory does, because every answer here is
+capped and `grep` is not; measured twice so far, it went from 4.2× at
+1,171 entries to 4.9× at 1,757, on different question sets. All figures
+come from one installation, and the docs say where one did not hold up.
 
 ## Why
 
@@ -64,7 +65,8 @@ contradictions surface instead of quietly piling up.
   only, and the header says when it fired.
 - **Two filing axes** — a free-text project tag and a closed, enforced
   vocabulary of knowledge kinds. Chronicle entries are hidden from search
-  by default, but the header always says how many were held back.
+  by default, but the header says how many were held back (a lower bound:
+  the count only checks the first search stage).
 - **Duplicate and contradiction hints** — `remember` reports similar
   existing entries and which numbers changed, so you can supersede
   instead of accumulate.
@@ -77,8 +79,10 @@ contradictions surface instead of quietly piling up.
   to get the rest.
 - **Project-bound in use, not in search** — the usual question is asked
   inside one project, with `tag=`. That filter is hard, so when the best
-  match lies outside the project, `recall` names it instead of leaving you
-  with a plausible-looking list of the wrong entries.
+  match lies outside the project, `recall` says so instead of leaving you
+  with a plausible-looking list of the wrong entries: measured, it names
+  that match or suggests dropping the tag in 95 % of such cases, and names
+  the right entry itself in 70 %.
 - **Two opt-in extensions on the same engine** — a literature archive
   that all projects share, and a lab notebook for measurement series.
   Each is its own file and its own server entry; leave them out and
@@ -381,8 +385,9 @@ Measured on one real dataset that grew from ~900 to ~1,900 entries along
 the way — evidence from one installation, not a benchmark:
 
 - **4.8× cheaper than reading markdown files**, in real tokens, over 275
-  real questions (2,359 vs. 11,319 per question). The gap grows with the
-  dataset and with file size, because reading a file is all-or-nothing:
+  real questions (2,359 vs. 11,319 per question). The gap grows with file
+  size, and should grow with the dataset, because reading a file is
+  all-or-nothing:
   one question against a 188 KB project file costs 94,152 tokens.
 - **89.8 % Recall@10** against the public LoCoMo dataset with a session as
   the unit, untuned (2026-10-19; the first run in September gave 82.3 %,
