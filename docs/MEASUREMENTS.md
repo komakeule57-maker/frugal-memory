@@ -313,6 +313,140 @@ written by an agent (here: the first line of each text). engram and
 mcp-memory-service do far more than search (sessions, timelines,
 consolidation, sync); only the core all four share was compared.
 
+### Against sabmemory, episoda-core-mcp and fellowgeek/mcp-memory
+
+Measured 2026-12-16 to 12-18 against three more servers of the same weight
+class, found by a web search that day: local, SQLite with full-text search,
+stdio, no API key and no embeddings by default. **sabmemory** at `b3d46c3`
+(v0.1.0, Rust), **episoda-core-mcp** at `0d667ef` (Python) and
+**fellowgeek/mcp-memory** at `a50a877` (v1.0, Python), against this server
+at 0.5.1. The selection was fixed before any run, in this order with
+`simple-memory-mcp` fourth and `CPersona` as the reserve. Both dropped out
+before measuring: simple-memory-mcp's SQLite module did not build on the
+current Node.js within the 15 minutes allowed, and CPersona's recommended
+setup uses vector search.
+
+Same client, benches and pairing as in October; each opponent again judged
+by its **best** arm. **Control first:** this server reproduced 89.8 % on
+LoCoMo and 72.5 % on the German questions.
+
+The arms, each giving the opponent the benefit of the doubt:
+
+- **sabmemory** accepts at most 2,000 characters per entry, so longer
+  texts were split at line breaks and the pieces mapped back to their
+  entry (20 pieces fetched, deduplicated to 10 or 8 entries). Unsplit
+  (`sab-lang`) was measured too. Its links between entries (`include_links`) were left out of the
+  quality figures; whether they help is not measured.
+- **episoda** returns at most 8 hits, so against it LoCoMo is judged at
+  Recall@8 for both.
+- **fellowgeek** requires every word of the query to match. Besides the
+  plain call, it was asked word by word and ranked by how many words hit —
+  my construction, as with the official example in October.
+
+**The rule is stricter than in October.** A paired test is still run
+(permutation test for LoCoMo, exact McNemar for the German questions),
+but the verdict follows the size: **under 10 % relative difference is a
+tie**, however small p is. With 1,986 questions a two-point gap is
+significant and still not large enough to call either side better. Read
+by the October rule, sabmemory would win on LoCoMo, episoda at Recall@8,
+and this server against fellowgeek on both benches.
+
+| | this server | sabmemory | episoda | fellowgeek, word by word |
+|---|---:|---:|---:|---:|
+| LoCoMo, Recall@10 (1,986 questions) | 89.8 % | 92.2 % (p = 0.0001) | 89.2 % (p = 0.19) | 86.3 % (p = 0.0001) |
+| LoCoMo, Recall@8 (against episoda) | 87.5 % | | 89.2 % (p = 0.0007) | |
+| 178 real German questions, gold among 8 | 72.5 % | 68.5 % (p = 0.14) | 68.0 % (p = 0.12) | 66.3 % (p = 0.04) |
+| 50 chain first questions, gold among 8 | 52.0 % | 64.0 % (p = 0.07) | 62.0 % (p = 0.06) | 64.0 % (p = 0.07) |
+
+fellowgeek with the whole question, the way the product is called, found
+13.7 % on LoCoMo and 12.9 % on the German questions.
+
+**Retrieval quality is a tie.** Every difference on the questions is under
+10 % (relative to this server's figure): sabmemory +2.7 % on LoCoMo, episoda +1.9 % at Recall@8, fellowgeek
+word by word −3.9 %, and on the German questions this server is 5.5 to
+8.6 % ahead. The one place over 10 % is the **chains**, where all three
+opponents are 19 to 23 % ahead. With 50 chains that is not significant
+(p = 0.06 to 0.07), so it is a lean towards the opponents and not a
+result; this server was behind on the chains in October as well.
+
+**Where sabmemory's two points come from** — measured, not guessed: a copy
+of its real source with four switches, each off on its own, the control
+reproducing its hit lists exactly. Without its Porter stemmer in the index
+it drops 1.8 points (p = 0.0003). Stop-word removal (−0.1) and field
+weights (±0.0) do nothing; requiring every word drops it to 12.6 %. The
+counter-test here: putting stems into one OR query ranked by FTS5, as
+sabmemory does, raised this server from 89.8 % to 91.6 % on LoCoMo.
+
+**That change was not adopted.** Four further series tried to keep the
+gain without the cost. On English LoCoMo every variant gained 1.4 to 1.8
+points, about 2 % and so a tie. Three of them (stems and exact words ranked
+equally; the same with the phrase and all-words stages kept; the first four
+slots reserved for exact hits) lost up to 9 questions on the German
+questions or on 260 real questions from working sessions, more than the
+one the rule fixed beforehand allowed, and the slot variant also searched 19 %
+slower. The fourth used stems only when the server runs in English, so the
+German results stayed identical by construction. On a second, independent
+English bench (LongMemEval_S, 470 questions) it gained 0.44 points
+(p = 0.18): a tie, so the LoCoMo gain did not repeat. The code stays as it
+is.
+
+**Old entries.** episoda multiplies its ranking by `exp(-0.05 × days since
+last access)` and lowers an entry's importance after 30 days without
+access. The main run stores everything within minutes and cannot see that,
+so a second bench backdated the stored entries on the German questions:
+ages spread evenly over 0 to 365 days, and a stress case with only the
+gold entries 180 days old.
+
+| gold among 8 | all new | ages 0–365 days | gold 180 days old |
+|---|---:|---:|---:|
+| episoda | 68.0 % | 17.4 % (p < 0.0001) | 1.1 % (p < 0.0001) |
+| sabmemory | 68.5 % | 68.5 % | 68.5 % |
+| this server | 72.5 % | 72.5 % | 72.5 % |
+
+sabmemory and this server return identical hit lists at every age. This
+shows that the effect exists in episoda, not how large it is in daily use:
+the age distributions are my choice, and episoda refreshes entries that
+are retrieved.
+
+**Tokens per answer**, counted on the questions where both had the gold
+entry, as in October: this server needs `recall` and then `zeige`, the
+others return text with every hit.
+
+| factor (opponent ÷ this server) | German, reading gold / first three | LoCoMo, reading gold / first three |
+|---|---:|---:|
+| sabmemory, default (with links) | 14.9 / 10.9 | 10.8 / 8.5 |
+| sabmemory without links | 4.5 / 3.3 | 6.2 / 4.9 |
+| episoda | 2.7 / 2.0 | 5.7 / 4.5 |
+
+Measured in characters and converted with the ratio calibrated in
+October, not recalibrated for the other servers' output formats. At
+±30 % for that ratio the smallest factor, 2.0, would lie between 1.4 and
+2.9. An agent that reads more than about six to nine entries in full
+would come close to the others; that is not measured.
+
+**Resources**, on the same 2-core laptop as in October, through MCP:
+
+| | this server | sabmemory | episoda | fellowgeek |
+|---|---:|---:|---:|---:|
+| search, median round trip | 16 ms | 937 ms (unsplit: 354 ms) | 306 ms | 11.6 ms (word by word: 326 ms) |
+| ingesting 1,593 entries | 389 s | about 11 hours | **219 s** | 228 s |
+| peak memory of the server process | 93 MB | 33 MB | **28 MB** | 102 MB |
+| on disk | 6.4 MB | **5.5 MB** | 10.0 MB | 9.6 MB |
+| cold start to first result | 2.1 s | 0.54 s | **0.37 s** | 1.5 s |
+| install | 106 MB | **4.2 MB** (binary) | 11.6 MB | 103 MB |
+
+sabmemory's times were partly taken while other runs were going; the
+order of magnitude of its ingest stands. This server searches fastest
+except fellowgeek's plain call, which finds only 12.9 % on the German
+questions, and it is not the lightest: memory, cold
+start and install size are higher than sabmemory's and episoda's.
+
+What this does not cover: answer quality, an agent that searches more
+than once, sabmemory's links, and the maintenance tools of all four
+(duplicate hints, superseding, checks). The German bench was built with
+this server and leans its way; LoCoMo does not. The scripts and the full
+report (in German) are not part of this repository.
+
 ### Preview vs. Full Text
 
 14 realistic questions against 984 entries, 5 runs each after warm-up:
