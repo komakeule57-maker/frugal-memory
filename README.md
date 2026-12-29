@@ -432,6 +432,11 @@ see [The Ranking Fix, Corrected Twice](https://github.com/komakeule57-maker/frug
 | [docs/CLAUDE-MD.md](https://github.com/komakeule57-maker/frugal-memory/blob/main/docs/CLAUDE-MD.md) | an optional block to copy into your `CLAUDE.md` |
 | [`messung/`](https://github.com/komakeule57-maker/frugal-memory/tree/main/messung/) | the eight underlying measurement reports (mostly German) |
 
+An outside reading: the [Agent Memory Atlas](https://neoneye.github.io/agent-memory-atlas/systems/frugal-memory/)
+reviewed the code and tests of v0.5.1 in December 2026, without running
+them. It covers strengths and one known risk: undoing an edit leaves both
+the old and the new entry visible until you retire one.
+
 ## A Note on Language
 
 English is the default since 0.3.0: tool names, messages and the kind
