@@ -175,8 +175,12 @@ TEXTE_EN = {
     "Keine passenden Ids gefunden - nichts geaendert.":
         "No matching ids found - nothing changed.",
     "Wieder sichtbar: {ids}": "Visible again: {ids}",
-    "#{id} war durch #{durch} abgeloest - beide gelten jetzt.":
-        "#{id} was superseded by #{durch} - both count now.",
+    "#{id} war durch #{durch} abgeloest - beide gelten jetzt. "
+    "Soll nur #{id} gelten: vergessen(\"{durch}\").":
+        "#{id} was superseded by #{durch} - both count now. "
+        "If only #{id} should: forget(\"{durch}\").",
+    "#{id} war durch #{durch} abgeloest; #{durch} ist dafuer jetzt ausgeblendet.":
+        "#{id} was superseded by #{durch}; #{durch} is now hidden in exchange.",
     "#{id} war durch #{durch} abgeloest; #{durch} ist selbst veraltet.":
         "#{id} was superseded by #{durch}; #{durch} is itself superseded.",
     "Nicht veraltet: {ids}": "Not superseded: {ids}",
@@ -298,6 +302,7 @@ TEXTE_EN = {
     "Nichts geaendert: Text, Tags und Art sind wie bei #{id}.":
         "Nothing changed: text, tags and kind are the same as in #{id}.",
     "bearbeitet": "edited",
+    "zurueckgenommen": "reverted",
     # --- import_memos.py
     "Uebersprungen, kein UTF-8: {pfad} (Byte {pos}). Als UTF-8 speichern und erneut importieren.":
         "Skipped, not UTF-8: {pfad} (byte {pos}). Save it as UTF-8 and import again.",

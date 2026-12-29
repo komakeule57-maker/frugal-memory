@@ -420,7 +420,7 @@ _TRENNER = re.compile(r"[\s,]+")
 
 # Die einzige Stelle mit der Versionsnummer: pyproject.toml liest sie von hier,
 # und der Server meldet sie jedem Client beim Verbinden (serverInfo).
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 # Die Arbeitsregeln in Kurzform. Claude Code legt sie jeder Sitzung bei, in
 # der der Server eingebunden ist - auch dort, wo nur `uvx frugal-memory`
@@ -2616,11 +2616,46 @@ def _veralten(conn, ids: str, durch=None, grund="") -> list:
     return getan
 
 
+def _ist_fassung(grund: str) -> bool:
+    """Stammt der Vermerk aus einem edit (oder dessen Ruecknahme)?
+
+    Beide Sprachen, denn der Vermerk bleibt in der stehen, in der er
+    geschrieben wurde.
+    """
+    return (grund or "").split(":")[0] in {"bearbeitet", "edited", "zurueckgenommen", "reverted"}
+
+
+def _nachfolger(conn, id: int) -> tuple | None:
+    """Der juengste Vermerk von `id`, der einen Nachfolger nennt: (durch, grund).
+
+    Nicht einfach der juengste: wer einen abgeloesten Eintrag zusaetzlich
+    vergisst, verdeckt damit den Nachfolger, der trotzdem weiter gilt.
+    """
+    return conn.execute(
+        "SELECT durch, grund FROM veraltet WHERE id = ? AND durch IS NOT NULL"
+        " ORDER BY vermerk DESC LIMIT 1", (id,)).fetchone()
+
+
+def _spitze(conn, durch: int, grund: str) -> tuple:
+    """Folgt den Abloesungen bis ans Ende: (letzte Id, lebt sie, nur edits?)."""
+    fassung, gesehen = _ist_fassung(grund), set()
+    while durch not in gesehen:
+        gesehen.add(durch)
+        weiter = _nachfolger(conn, durch)
+        if not weiter:
+            break
+        durch, fassung = weiter[0], fassung and _ist_fassung(weiter[1])
+    tot = conn.execute("SELECT 1 FROM veraltet WHERE id = ?", (durch,)).fetchone()
+    return durch, not tot, fassung
+
+
 def _aufheben(conn, ids: str) -> tuple:
     """Nimmt die Veraltung zurueck: ([(id, durch, grund)], [nicht veraltet]).
 
     Alle Vermerke einer Id wandern nach `veraltet_aufgehoben` - mit nur dem
     juengsten bliebe der Eintrag ueber einen aelteren weiter versteckt.
+    `durch` ist der juengste genannte Nachfolger, auch wenn danach noch
+    ein `vergessen` ohne Nachfolger kam.
     """
     stand = _veraltungen(conn)
     getan, lebend = [], []
@@ -2634,10 +2669,11 @@ def _aufheben(conn, ids: str) -> tuple:
             " SELECT vermerk, id, durch, am, grund, datetime('now') FROM veraltet WHERE id = ?",
             (i,),
         )
+        vermerk = _nachfolger(conn, i) or stand[i]
         conn.execute("DELETE FROM veraltet WHERE id = ?", (i,))
         tags = conn.execute("SELECT tags FROM eintrag WHERE id = ?", (i,)).fetchone()[0]
         _marken_eintragen(conn, tags or "")
-        getan.append((i, *stand[i]))
+        getan.append((i, *vermerk))
     return getan, lebend
 
 
@@ -3085,7 +3121,8 @@ def vergessen(ids: int | str, grund: str = "", rueckgaengig: bool = False) -> st
     Args:
         ids: One or more entry ids, e.g. "12,34".
         grund: Why - appears later in the display of outdated entries.
-        rueckgaengig: True brings outdated or superseded entries back.
+        rueckgaengig: True brings outdated or superseded entries back;
+            after an edit, the newer version is hidden in exchange.
     """
     try:
         _ids(ids)
@@ -3094,8 +3131,25 @@ def vergessen(ids: int | str, grund: str = "", rueckgaengig: bool = False) -> st
     conn = _connect()
     try:
         if rueckgaengig:
+            # Lesen, zurueckholen und die andere Fassung ausblenden unter EINER
+            # Schreibsperre, wie beim edit: dazwischen gelten nie beide.
+            if conn.in_transaction:
+                conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
             zurueck, lebend = _aufheben(conn, ids)
-            tot = _veraltungen(conn)
+            genannt, folgen = set(_ids(ids)), {}
+            for i, durch, warum in zurueck:
+                if not durch:
+                    continue
+                spitze, lebt, fassung = _spitze(conn, durch, warum)
+                # Ein edit ist die Korrektur DESSELBEN Fakts, also gilt nur eine
+                # Fassung. Bis 0.5.1 blieben beide sichtbar (Agent Memory Atlas,
+                # 2026-12-29). Wer beide Nummern nennt, will beide; und was
+                # remember(ersetzt=) abgeloest hat, ist ein eigener Fakt.
+                tausch = lebt and fassung and spitze not in genannt
+                if tausch:
+                    _veralten(conn, str(spitze), durch=i, grund=_t("zurueckgenommen"))
+                folgen[i] = (spitze, lebt, tausch)
         else:
             getan = _veralten(conn, ids, grund=grund.strip() or _t("veraltet"))
         conn.commit()
@@ -3108,15 +3162,19 @@ def vergessen(ids: int | str, grund: str = "", rueckgaengig: bool = False) -> st
         if zurueck:
             aus.append(_t("Wieder sichtbar: {ids}",
                           ids=", ".join("#" + str(i) for i, _, _ in zurueck)))
-        for i, durch, _ in zurueck:
-            # "beide gelten" nur, wenn der Nachfolger noch lebt: der Rueckweg
-            # eines edit vergisst ihn zuerst, und dann galt nur der alte (0.5.1 Nr. 42).
-            if durch and durch in tot:
+        for i, (spitze, lebt, tausch) in folgen.items():
+            # "beide gelten" nur, wenn der Nachfolger noch lebt: wer ihn zuerst
+            # vergisst, bei dem gilt nur der alte (0.5.1 Nr. 42).
+            if tausch:
+                aus.append(_t("#{id} war durch #{durch} abgeloest; #{durch} ist dafuer "
+                              "jetzt ausgeblendet.", id=i, durch=spitze))
+            elif lebt:
+                aus.append(_t("#{id} war durch #{durch} abgeloest - beide gelten jetzt. "
+                              "Soll nur #{id} gelten: vergessen(\"{durch}\").",
+                              id=i, durch=spitze))
+            else:
                 aus.append(_t("#{id} war durch #{durch} abgeloest; #{durch} ist selbst veraltet.",
-                              id=i, durch=durch))
-            elif durch:
-                aus.append(_t("#{id} war durch #{durch} abgeloest - beide gelten jetzt.",
-                              id=i, durch=durch))
+                              id=i, durch=spitze))
         if lebend:
             aus.append(_t("Nicht veraltet: {ids}", ids=", ".join("#" + str(i) for i in lebend)))
         fehlt = [i for i in _ids(ids)
@@ -3144,8 +3202,7 @@ def bearbeiten(id: int | str, text: str = "", tags: str = "", art: str = "", gru
 
     Under the hood a successor: the changed entry gets a new id, the old one is
     superseded by it - hidden from recall, still readable with zeige. Fields
-    left empty keep their value. Undo: vergessen the new id, then
-    vergessen(old id, rueckgaengig=True).
+    left empty keep their value. Undo: vergessen(old id, rueckgaengig=True).
 
     Returns the new id, as remember does. An unknown id, an entry already
     superseded (the answer names its successor) or an edit that changes

@@ -219,10 +219,20 @@ disappear from the default view and remain findable with
 `include_superseded=True`, along with a note of why and what replaced them.
 
 `undo=True` takes it back: the entries return to the default view
-with their old id and date. This works for superseded entries too; the
-answer then says that both the old and the new entry count again — or,
-if the successor is itself superseded or forgotten (the undo path of an
-`edit`), says that instead. Unknown ids are named, as without `undo`. The
+with their old id and date. This works for superseded entries too, and what
+happens to the successor depends on how it came about:
+
+- **After an `edit`** the two are versions of the same fact, so they swap:
+  the old one comes back and the newest version is hidden in the same
+  transaction, with the note `reverted`. Undoing that swaps them again. This
+  also holds across several edits in a row. To see both, name both:
+  `forget("1,2", undo=True)`. Through 0.5.1 both stayed visible.
+- **After `remember(..., supersedes=)`** the new entry is a fact of its own
+  and stays. The answer says that both count now and which call hides the
+  new one.
+
+If the successor is already superseded or forgotten, the answer says so.
+Unknown ids are named, as without `undo`. The
 notes of the undone retirement are not deleted either, they move to the
 table `veraltet_aufgehoben`.
 
@@ -250,7 +260,8 @@ An edit that changes nothing is reported and stores nothing.
 `edit` is for correcting the same fact (a typo, a wrong number, a wrong
 tag). When the knowledge itself has moved on, store a new entry with
 `remember(..., supersedes=)` instead, so the history reads as such.
-To undo an edit: `forget` the new id, then `forget(old id, undo=True)`.
+To undo an edit: `forget(old id, undo=True)`. The newer version is hidden in
+the same step.
 
 ## `recall(query, limit=8, kind="", tag="", full=False, include_superseded=False)`
 

@@ -171,7 +171,8 @@ def forget(ids: int | str, reason: str = "", undo: bool = False) -> str:
     Args:
         ids: One or more entry ids, e.g. "12,34".
         reason: Why - shown later next to the superseded entry.
-        undo: True brings superseded entries back.
+        undo: True brings superseded entries back; after an edit, the newer
+            version is hidden in exchange.
     """
     return ms.vergessen(ids, grund=reason, rueckgaengig=undo)
 
@@ -207,8 +208,7 @@ def edit(id: int | str, text: str = "", tags: str = "", kind: str = "", reason: 
 
     Under the hood a successor: the changed entry gets a new id, the old one is
     superseded by it - hidden from recall, still readable with show. Fields
-    left empty keep their value. Undo: forget the new id, then
-    forget(old id, undo=True).
+    left empty keep their value. Undo: forget(old id, undo=True).
 
     Returns the new id, as remember does. An unknown id, an entry already
     superseded (the answer names its successor) or an edit that changes

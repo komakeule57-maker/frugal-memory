@@ -434,8 +434,8 @@ see [The Ranking Fix, Corrected Twice](https://github.com/komakeule57-maker/frug
 
 An outside reading: the [Agent Memory Atlas](https://neoneye.github.io/agent-memory-atlas/systems/frugal-memory/)
 reviewed the code and tests of v0.5.1 in December 2026, without running
-them. It covers strengths and one known risk: undoing an edit leaves both
-the old and the new entry visible until you retire one.
+them. The one risk it names, that undoing an edit left both the old and the
+new entry visible, is fixed in 0.5.2.
 
 ## A Note on Language
 

@@ -3563,10 +3563,52 @@ def test_rueckgaengig_sagt_nicht_beide_gelten_wenn_der_nachfolger_tot_ist():
     aus = ms.vergessen("1,99", rueckgaengig=True)
     assert "beide gelten" not in aus and "#2 ist selbst veraltet" in aus, aus
     assert "nicht gefunden: #99" in aus, aus
-    # Lebt der Nachfolger, bleibt die alte Auskunft.
+    # Lebt der Nachfolger und ist er ein eigener Fakt, bleibt die alte Auskunft.
     ms.remember("Der Steg ist morsch", tags="hafen", art="fallstrick")
-    ms.bearbeiten(3, text="Der Steg ist an zwei Stellen morsch")
+    ms.remember("Der Steg ist an zwei Stellen morsch", tags="hafen", art="fallstrick", ersetzt="3")
     assert "#3 war durch #4 abgeloest - beide gelten jetzt" in ms.vergessen("3", rueckgaengig=True)
+
+
+def test_rueckgaengig_nach_edit_laesst_nur_eine_fassung_gelten():
+    """Agent Memory Atlas (2026-12-29): wer nur den alten Eintrag zurueckholte,
+    hatte danach beide Fassungen in recall. Jetzt tauschen sie, hin und zurueck."""
+    ms.remember("Die Heizung wird im Herbst gewartet", tags="haus", art="arbeitsweise")
+    ms.bearbeiten(1, text="Die Heizung wird im Oktober gewartet")
+    aus = ms.vergessen("1", rueckgaengig=True)
+    assert "#2 ist dafuer jetzt ausgeblendet" in aus and "beide" not in aus, aus
+    treffer = ms.recall("Heizung")
+    assert "#1 " in treffer and "#2 " not in treffer, treffer
+    assert "zurueckgenommen, ersetzt durch #1" in ms.zeige("2"), ms.zeige("2")
+    assert "#1" in ms.bearbeiten(2, text="x") and _zaehle("eintrag") == 2
+    ms.vergessen("2", rueckgaengig=True)
+    treffer = ms.recall("Heizung")
+    assert "#2 " in treffer and "#1 " not in treffer, treffer
+    # Wer beide nennt, bekommt beide.
+    ms.vergessen("1,2", rueckgaengig=True)
+    treffer = ms.recall("Heizung")
+    assert "#1 " in treffer and "#2 " in treffer, treffer
+
+
+def test_rueckgaengig_ueber_mehrere_edits_und_zusaetzliches_vergessen():
+    ms.remember("Die Pumpe foerdert neun Liter", tags="haus", art="messwert")
+    ms.bearbeiten(1, text="Die Pumpe foerdert zehn Liter")
+    ms.bearbeiten(2, text="Die Pumpe foerdert elf Liter")
+    # Ein spaeteres vergessen ohne Nachfolger darf #3 nicht verdecken.
+    ms.vergessen("1", grund="nochmal")
+    assert "#3 ist dafuer jetzt ausgeblendet" in ms.vergessen("1", rueckgaengig=True)
+    treffer = ms.recall("Pumpe")
+    assert "#1 " in treffer and "#2 " not in treffer and "#3 " not in treffer, treffer
+
+
+def test_rueckgaengig_blendet_einen_eigenen_fakt_nicht_aus():
+    """edit, dann remember(ersetzt=): am Ende der Kette steht neues Wissen."""
+    ms.remember("Der Zug faehrt um acht", tags="reise", art="messwert")
+    ms.bearbeiten(1, text="Der Zug faehrt um acht Uhr")
+    ms.remember("Der Zug faehrt seit Mai um neun", tags="reise", art="messwert", ersetzt="2")
+    aus = ms.vergessen("1", rueckgaengig=True)
+    assert 'beide gelten jetzt' in aus and 'vergessen("3")' in aus, aus
+    treffer = ms.recall("Zug")
+    assert "#1 " in treffer and "#3 " in treffer and "#2 " not in treffer, treffer
 
 
 def test_remember_nimmt_alle_nicht_als_art():
